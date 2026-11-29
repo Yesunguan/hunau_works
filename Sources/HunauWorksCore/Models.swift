@@ -370,22 +370,47 @@ public struct AppSettings: Codable, Equatable, Sendable {
 }
 
 public struct HomeworkDatabase: Codable, Equatable, Sendable {
-    public static let currentSchemaVersion = 1
+    public static let currentSchemaVersion = 2
 
     public var schemaVersion: Int
     public var courses: [Course]
     public var items: [HomeworkItem]
     public var settings: AppSettings
+    public var scheduleEntries: [ScheduleEntry]
+    public var scheduleSettings: ScheduleSettings
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion
+        case courses
+        case items
+        case settings
+        case scheduleEntries
+        case scheduleSettings
+    }
 
     public init(
         schemaVersion: Int = HomeworkDatabase.currentSchemaVersion,
         courses: [Course] = Course.defaultCourses(),
         items: [HomeworkItem] = [],
-        settings: AppSettings = AppSettings()
+        settings: AppSettings = AppSettings(),
+        scheduleEntries: [ScheduleEntry] = [],
+        scheduleSettings: ScheduleSettings = ScheduleSettings()
     ) {
         self.schemaVersion = schemaVersion
         self.courses = courses
         self.items = items
         self.settings = settings
+        self.scheduleEntries = scheduleEntries
+        self.scheduleSettings = scheduleSettings
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
+        self.courses = try container.decodeIfPresent([Course].self, forKey: .courses) ?? Course.defaultCourses()
+        self.items = try container.decodeIfPresent([HomeworkItem].self, forKey: .items) ?? []
+        self.settings = try container.decodeIfPresent(AppSettings.self, forKey: .settings) ?? AppSettings()
+        self.scheduleEntries = try container.decodeIfPresent([ScheduleEntry].self, forKey: .scheduleEntries) ?? []
+        self.scheduleSettings = try container.decodeIfPresent(ScheduleSettings.self, forKey: .scheduleSettings) ?? ScheduleSettings()
     }
 }

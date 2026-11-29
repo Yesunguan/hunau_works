@@ -286,10 +286,22 @@ struct QuickCaptureHUDView: View {
         .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
+            applyQuickCapturePrefill()
+        }
+        .onChange(of: store.quickCaptureToken) { _, _ in
+            applyQuickCapturePrefill()
+        }
+    }
+
+    private func applyQuickCapturePrefill() {
+        if let prefillId = store.quickCapturePrefillCourseId {
+            selectedCourseId = prefillId
+        } else {
             selectedCourseId = store.courses.first?.id
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                isTitleFocused = true
-            }
+        }
+        title = store.quickCapturePrefillTitle
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            isTitleFocused = true
         }
     }
 

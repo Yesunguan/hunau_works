@@ -63,10 +63,12 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
 
     func syncReminders(for store: HomeworkStore) {
         guard isBundledApp else { return }
-        let planned = ReminderScheduler.plannedReminders(
+        let planned = ReminderScheduler.plannedAllReminders(
             items: store.items,
             courses: store.courses,
-            settings: store.settings,
+            scheduleEntries: store.scheduleEntries,
+            scheduleSettings: store.scheduleSettings,
+            appSettings: store.settings,
             now: Date()
         )
         Task {

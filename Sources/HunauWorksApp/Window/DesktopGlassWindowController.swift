@@ -33,6 +33,9 @@ final class DesktopGlassWindowController: NSObject, NSWindowDelegate {
     private let store: HomeworkStore
     private var saveFrameTask: Task<Void, Never>?
 
+    var onFrameChanged: (@MainActor (NSRect) -> Void)?
+    var onVisibilityChanged: (@MainActor (Bool) -> Void)?
+
     var isVisible: Bool { window.isVisible }
 
     init<Content: View>(store: HomeworkStore, rootView: Content) {
@@ -75,6 +78,7 @@ final class DesktopGlassWindowController: NSObject, NSWindowDelegate {
 
     func hideWindow() {
         window.orderOut(nil)
+        onVisibilityChanged?(false)
     }
 
     func toggleVisibility() {
@@ -134,16 +138,19 @@ final class DesktopGlassWindowController: NSObject, NSWindowDelegate {
         }
 
         window.setFrame(targetRect, display: true, animate: animated)
+        onFrameChanged?(targetRect)
         schedulePersistFrame()
     }
 
     // MARK: - NSWindowDelegate
 
     func windowDidResize(_ notification: Notification) {
+        onFrameChanged?(window.frame)
         schedulePersistFrame()
     }
 
     func windowDidMove(_ notification: Notification) {
+        onFrameChanged?(window.frame)
         schedulePersistFrame()
     }
 

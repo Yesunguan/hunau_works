@@ -78,7 +78,10 @@ final class QuickCapturePanelController: NSObject, NSWindowDelegate {
         }
     }
 
-    func present() {
+    func present(prefillCourseId: UUID? = nil, prefillTitle: String = "") {
+        store.quickCapturePrefillCourseId = prefillCourseId
+        store.quickCapturePrefillTitle = prefillTitle
+        store.quickCaptureToken += 1
         applySettings(store.settings)
         // Center horizontally in the upper third of the screen containing mouse cursor
         let mouseLoc = NSEvent.mouseLocation

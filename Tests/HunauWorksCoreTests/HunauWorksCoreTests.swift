@@ -280,6 +280,210 @@ enum HunauWorksTestRunner {
             try assertEqual(store.filteredActiveItems(now: now).first?.title, "高优远截止")
         }
 
+        run("旧版 store.json 兼容解码与默认湖南农大作息表") {
+            let legacyJSON = """
+            {
+              "schemaVersion": 1,
+              "courses": [{"id": "B6DD47D1-9A4C-4D9D-A624-26B927ED06D3", "name": "数学", "colorHex": "#4DA3FF", "iconName": "function"}],
+              "items": [],
+              "settings": {
+                "pinMode": "desktopSticker",
+                "glassStyle": "clear",
+                "tintPreset": "none",
+                "appearanceMode": "system",
+                "notificationsEnabled": true,
+                "notificationsMuted": false,
+                "defaultReminderMinutes": [1440, 120],
+                "globalHotKeyEnabled": true,
+                "launchAtLoginEnabled": false,
+                "sortOrder": "dueDate",
+                "cornerRadius": 26
+              }
+            }
+            """.data(using: .utf8)!
+
+            let persistence = PersistenceService(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("unused-\(UUID().uuidString).json"))
+            let decoded = try persistence.decode(data: legacyJSON)
+            try assertEqual(decoded.courses.count, 1)
+            try assertTrue(decoded.scheduleEntries.isEmpty, "legacy JSON should decode empty scheduleEntries")
+            try assertEqual(decoded.scheduleSettings.periodSlots.count, 12)
+            try assertEqual(decoded.scheduleSettings.slot(for: 1)?.startTimeText, "08:00")
+            try assertEqual(decoded.scheduleSettings.slot(for: 5)?.startTimeText, "14:30")
+            try assertEqual(decoded.scheduleSettings.preClassReminderEnabled, false)
+        }
+
+        run("学期周次、单双周匹配、今日状态与课前提醒排期") {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = try unwrap(TimeZone(secondsFromGMT: 8 * 3600))
+            // Week 1 Monday: 2026-09-07
+            let week1Monday = try unwrap(calendar.date(from: DateComponents(year: 2026, month: 9, day: 7, hour: 0, minute: 0)))
+            let settings = ScheduleSettings(
+                semesterStartDate: week1Monday,
+                totalWeeks: 20,
+                showWeekend: false,
+                showInactiveCourses: true,
+                preClassReminderEnabled: true,
+                preClassReminderMinutes: 15
+            )
+
+            // Week 3 Wednesday 08:20 (inside Period 1 08:00-08:45)
+            let w3Wed820 = try unwrap(calendar.date(from: DateComponents(year: 2026, month: 9, day: 23, hour: 8, minute: 20)))
+            try assertEqual(ScheduleCalculator.rawWeekNumber(for: w3Wed820, settings: settings, calendar: calendar), 3)
+
+            let activeOdd = ScheduleEntry(
+                courseName: "数据结构",
+                location: "十教北201",
+                weekday: .wednesday,
+                startPeriod: 1,
+                endPeriod: 2,
+                startWeek: 1,
+                endWeek: 16,
+                weekParity: .odd
+            )
+            let inactiveEven = ScheduleEntry(
+                courseName: "形势与政策",
+                location: "大礼堂",
+                weekday: .wednesday,
+                startPeriod: 3,
+                endPeriod: 4,
+                startWeek: 1,
+                endWeek: 16,
+                weekParity: .even
+            )
+
+            try assertTrue(activeOdd.isActive(inWeek: 3), "odd course should be active in week 3")
+            try assertTrue(!inactiveEven.isActive(inWeek: 3), "even course should be inactive in week 3")
+
+            let status = ScheduleCalculator.todayStatus(entries: [activeOdd, inactiveEven], settings: settings, now: w3Wed820, calendar: calendar)
+            if case let .inProgress(entry, endTime, remaining) = status {
+                try assertEqual(entry.courseName, "数据结构")
+                try assertEqual(endTime, "09:40")
+                try assertEqual(remaining, 80)
+            } else {
+                throw TestFailure(message: "Expected .inProgress status, got \(status)")
+            }
+
+            // Upcoming before 08:00 (07:30)
+            let w3Wed730 = try unwrap(calendar.date(from: DateComponents(year: 2026, month: 9, day: 23, hour: 7, minute: 30)))
+            let upcomingStatus = ScheduleCalculator.todayStatus(entries: [activeOdd], settings: settings, now: w3Wed730, calendar: calendar)
+            if case let .upcoming(entry, startTime, minsUntil) = upcomingStatus {
+                try assertEqual(entry.courseName, "数据结构")
+                try assertEqual(startTime, "08:00")
+                try assertEqual(minsUntil, 30)
+            } else {
+                throw TestFailure(message: "Expected .upcoming status, got \(upcomingStatus)")
+            }
+
+            // Pre-class reminder test (enabled vs disabled)
+            let appSettings = AppSettings(notificationsEnabled: true, notificationsMuted: false)
+            let reminders = ScheduleCalculator.plannedClassReminders(
+                entries: [activeOdd],
+                scheduleSettings: settings,
+                appSettings: appSettings,
+                now: w3Wed730,
+                calendar: calendar
+            )
+            try assertEqual(reminders.count, 1)
+            try assertTrue(reminders[0].identifier.hasPrefix("hunau_works.class."), "expected hunau_works.class prefix")
+            try assertTrue(reminders[0].body.contains("十教北201"), "expected classroom location in notification body")
+
+            var disabledSchedule = settings
+            disabledSchedule.preClassReminderEnabled = false
+            let none = ScheduleCalculator.plannedClassReminders(
+                entries: [activeOdd],
+                scheduleSettings: disabledSchedule,
+                appSettings: appSettings,
+                now: w3Wed730,
+                calendar: calendar
+            )
+            try assertTrue(none.isEmpty, "pre-class reminder off should schedule 0 reminders")
+        }
+
+        run("ICS 课表解析（支持 RRULE 双周与 WakeUp 重复事件合并）") {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = try unwrap(TimeZone(secondsFromGMT: 8 * 3600))
+            let week1Monday = try unwrap(calendar.date(from: DateComponents(year: 2026, month: 9, day: 7, hour: 0, minute: 0)))
+            let settings = ScheduleSettings(semesterStartDate: week1Monday, totalWeeks: 20)
+
+            let sampleICS = """
+            BEGIN:VCALENDAR
+            VERSION:2.0
+            BEGIN:VEVENT
+            SUMMARY:高等数学
+            LOCATION:十教北102
+            DESCRIPTION:教师：张老师\\n必修课
+            DTSTART:20260907T080000
+            DTEND:20260907T094000
+            RRULE:FREQ=WEEKLY;INTERVAL=2;COUNT=8
+            END:VEVENT
+            BEGIN:VEVENT
+            SUMMARY:大学英语
+            LOCATION:八教305
+            DESCRIPTION:老师：李老师
+            DTSTART:20260908T143000
+            DTEND:20260908T161000
+            END:VEVENT
+            BEGIN:VEVENT
+            SUMMARY:大学英语
+            LOCATION:八教305
+            DESCRIPTION:老师：李老师
+            DTSTART:20260915T143000
+            DTEND:20260915T161000
+            END:VEVENT
+            END:VCALENDAR
+            """
+
+            let result = ICSParser.parse(icsString: sampleICS, settings: settings, calendar: calendar)
+            try assertEqual(result.skippedEvents, 0)
+            try assertEqual(result.entries.count, 2)
+
+            let math = try unwrap(result.entries.first { $0.courseName == "高等数学" })
+            try assertEqual(math.weekday, .monday)
+            try assertEqual(math.startPeriod, 1)
+            try assertEqual(math.endPeriod, 2)
+            try assertEqual(math.startWeek, 1)
+            try assertEqual(math.endWeek, 15)
+            try assertEqual(math.weekParity, .odd)
+            try assertEqual(math.teacher, "张老师")
+            try assertEqual(math.location, "十教北102")
+
+            let english = try unwrap(result.entries.first { $0.courseName == "大学英语" })
+            try assertEqual(english.weekday, .tuesday)
+            try assertEqual(english.startPeriod, 5)
+            try assertEqual(english.endPeriod, 6)
+            try assertEqual(english.startWeek, 1)
+            try assertEqual(english.endWeek, 2)
+            try assertEqual(english.weekParity, .all)
+            try assertEqual(english.teacher, "李老师")
+        }
+
+        run("课表增删改与关联作业科目联动持久化") {
+            let tempDir = try makeTempDir()
+            defer { try? FileManager.default.removeItem(at: tempDir) }
+
+            let storeURL = tempDir.appendingPathComponent("s2.json")
+            let store = HomeworkStore(persistence: PersistenceService(fileURL: storeURL))
+            let entry = ScheduleEntry(
+                courseName: "植物学实验",
+                location: "生科楼B204",
+                teacher: "陈老师",
+                weekday: .thursday,
+                startPeriod: 5,
+                endPeriod: 6,
+                colorHex: "#34D399"
+            )
+            store.addScheduleEntry(entry)
+            try assertEqual(store.scheduleEntries.count, 1)
+
+            let linkedCourse = store.ensureCourseForScheduleEntry(entry)
+            try assertEqual(linkedCourse.name, "植物学实验")
+            try assertEqual(store.scheduleEntry(for: entry.id)?.courseId, linkedCourse.id)
+
+            let reloaded = HomeworkStore(persistence: PersistenceService(fileURL: storeURL))
+            try assertEqual(reloaded.scheduleEntries.count, 1)
+            try assertEqual(reloaded.scheduleEntries.first?.location, "生科楼B204")
+        }
+
         print("Test Summary: \(passed) passed, \(failed) failed.")
         if failed > 0 {
             exit(1)

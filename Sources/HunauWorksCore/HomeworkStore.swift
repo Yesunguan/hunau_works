@@ -7,6 +7,8 @@ public final class HomeworkStore {
     public var courses: [Course]
     public var items: [HomeworkItem]
     public var settings: AppSettings
+    public var scheduleEntries: [ScheduleEntry]
+    public var scheduleSettings: ScheduleSettings
 
     // UI transient filter/selection state
     public var selectedCourseId: UUID? = nil
@@ -14,6 +16,10 @@ public final class HomeworkStore {
     public var showCompletedArchive: Bool = false
     public var selectedItemId: UUID? = nil
     public var statusBannerMessage: String? = nil
+    public var isScheduleDrawerOpen: Bool = false
+    public var quickCaptureToken: Int = 0
+    public var quickCapturePrefillCourseId: UUID? = nil
+    public var quickCapturePrefillTitle: String = ""
 
     public let persistence: PersistenceService
     public var onDataChanged: (@MainActor () -> Void)?
@@ -25,6 +31,8 @@ public final class HomeworkStore {
         self.courses = db.courses
         self.items = db.items
         self.settings = db.settings
+        self.scheduleEntries = db.scheduleEntries
+        self.scheduleSettings = db.scheduleSettings
         self.selectedItemId = db.items.first(where: { !$0.isCompleted })?.id
     }
 
@@ -282,10 +290,87 @@ public final class HomeworkStore {
         for idx in items.indices where items[idx].courseId == id {
             items[idx].courseId = nil
         }
+        for idx in scheduleEntries.indices where scheduleEntries[idx].courseId == id {
+            scheduleEntries[idx].courseId = nil
+        }
         if selectedCourseId == id {
             selectedCourseId = nil
         }
         persistAndNotify()
+    }
+
+    // MARK: - Schedule Mutations
+
+    public func scheduleEntry(for id: UUID?) -> ScheduleEntry? {
+        guard let id else { return nil }
+        return scheduleEntries.first { $0.id == id }
+    }
+
+    public func addScheduleEntry(_ entry: ScheduleEntry) {
+        let trimmed = entry.courseName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var sanitized = entry
+        sanitized.courseName = trimmed
+        scheduleEntries.append(sanitized)
+        persistAndNotify()
+    }
+
+    public func updateScheduleEntry(_ updated: ScheduleEntry) {
+        guard let idx = scheduleEntries.firstIndex(where: { $0.id == updated.id }) else { return }
+        var sanitized = updated
+        sanitized.courseName = updated.courseName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !sanitized.courseName.isEmpty else { return }
+        scheduleEntries[idx] = sanitized
+        persistAndNotify()
+    }
+
+    public func deleteScheduleEntry(id: UUID) {
+        scheduleEntries.removeAll { $0.id == id }
+        persistAndNotify()
+    }
+
+    public func importScheduleEntries(_ entries: [ScheduleEntry], replaceExisting: Bool) {
+        if replaceExisting {
+            scheduleEntries = entries
+        } else {
+            scheduleEntries.append(contentsOf: entries)
+        }
+        persistAndNotify()
+    }
+
+    public func clearScheduleEntries() {
+        scheduleEntries.removeAll()
+        persistAndNotify()
+    }
+
+    public func updateScheduleSettings(_ mutate: (inout ScheduleSettings) -> Void) {
+        mutate(&scheduleSettings)
+        persistAndNotify()
+    }
+
+    /// Finds an existing linked or matching `Course` tag for a timetable entry, or creates one automatically.
+    @discardableResult
+    public func ensureCourseForScheduleEntry(_ entry: ScheduleEntry) -> Course {
+        if let linked = course(for: entry.courseId) {
+            return linked
+        }
+        let targetName = entry.courseName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let existing = courses.first(where: {
+            $0.name.caseInsensitiveCompare(targetName) == .orderedSame
+        }) {
+            if let idx = scheduleEntries.firstIndex(where: { $0.id == entry.id }) {
+                scheduleEntries[idx].courseId = existing.id
+                persistAndNotify()
+            }
+            return existing
+        }
+        let created = Course(name: targetName, colorHex: entry.colorHex, iconName: "book.closed.fill")
+        courses.append(created)
+        if let idx = scheduleEntries.firstIndex(where: { $0.id == entry.id }) {
+            scheduleEntries[idx].courseId = created.id
+        }
+        persistAndNotify()
+        return created
     }
 
     // MARK: - Settings & Backup
@@ -302,7 +387,9 @@ public final class HomeworkStore {
             schemaVersion: HomeworkDatabase.currentSchemaVersion,
             courses: courses,
             items: items,
-            settings: settings
+            settings: settings,
+            scheduleEntries: scheduleEntries,
+            scheduleSettings: scheduleSettings
         )
     }
 
@@ -315,6 +402,8 @@ public final class HomeworkStore {
         self.courses = imported.courses.isEmpty ? Course.defaultCourses() : imported.courses
         self.items = imported.items
         self.settings = imported.settings
+        self.scheduleEntries = imported.scheduleEntries
+        self.scheduleSettings = imported.scheduleSettings
         self.selectedCourseId = nil
         self.selectedItemId = filteredActiveItems().first?.id
         saveSilently()

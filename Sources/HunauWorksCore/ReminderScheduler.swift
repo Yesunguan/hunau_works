@@ -79,4 +79,34 @@ public enum ReminderScheduler {
         }
         return requests
     }
+
+    public static func plannedAllReminders(
+        items: [HomeworkItem],
+        courses: [Course],
+        scheduleEntries: [ScheduleEntry],
+        scheduleSettings: ScheduleSettings,
+        appSettings: AppSettings,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> [ReminderRequest] {
+        var combined = plannedReminders(
+            items: items,
+            courses: courses,
+            settings: appSettings,
+            now: now
+        )
+        let classReminders = ScheduleCalculator.plannedClassReminders(
+            entries: scheduleEntries,
+            scheduleSettings: scheduleSettings,
+            appSettings: appSettings,
+            now: now,
+            calendar: calendar
+        )
+        combined.append(contentsOf: classReminders)
+        combined.sort { $0.fireDate < $1.fireDate }
+        if combined.count > maxPendingNotifications {
+            return Array(combined.prefix(maxPendingNotifications))
+        }
+        return combined
+    }
 }

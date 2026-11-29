@@ -7,6 +7,7 @@ final class MenuBarController: NSObject {
     private let store: HomeworkStore
 
     var onToggleMainWindow: (@MainActor () -> Void)?
+    var onToggleScheduleDrawer: (@MainActor () -> Void)?
     var onOpenQuickCapture: (@MainActor () -> Void)?
     var onTogglePinMode: (@MainActor () -> Void)?
     var onApplySizePreset: (@MainActor (WindowSizePreset) -> Void)?
@@ -80,6 +81,15 @@ final class MenuBarController: NSObject {
         quickItem.target = self
         menu.addItem(quickItem)
 
+        let scheduleTitle = store.isScheduleDrawerOpen ? "收起课程表" : "展开课程表"
+        let scheduleItem = NSMenuItem(
+            title: scheduleTitle,
+            action: #selector(handleToggleScheduleDrawer),
+            keyEquivalent: ""
+        )
+        scheduleItem.target = self
+        menu.addItem(scheduleItem)
+
         menu.addItem(.separator())
 
         let pinLabel = store.settings.pinMode == .floating
@@ -120,6 +130,7 @@ final class MenuBarController: NSObject {
     }
 
     @objc private func handleToggleMainWindow() { onToggleMainWindow?() }
+    @objc private func handleToggleScheduleDrawer() { onToggleScheduleDrawer?() }
     @objc private func handleQuickCapture() { onOpenQuickCapture?() }
     @objc private func handleTogglePin() { onTogglePinMode?() }
     @objc private func handleToggleMute() { onToggleMute?() }

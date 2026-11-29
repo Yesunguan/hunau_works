@@ -9,6 +9,7 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
     private var hotKeyService: GlobalHotKeyService!
     private var launchService: LaunchAtLoginService!
     private var windowController: DesktopGlassWindowController!
+    private var scheduleDrawerController: ScheduleDrawerWindowController!
     private var quickCaptureController: QuickCapturePanelController!
     private var menuBarController: MenuBarController!
     private var refreshTimer: Timer?
@@ -43,6 +44,8 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
         let forceDark = args.contains("--preview-dark")
         let presetArg = args.first { $0.hasPrefix("--preview-size=") }?.replacingOccurrences(of: "--preview-size=", with: "")
         let showQuickCaptureOnStart = args.contains("--preview-quick-capture")
+        let showScheduleOnStart = args.contains("--preview-schedule")
+        let seedScheduleDemo = args.contains("--preview-schedule-demo")
 
         if forceFloating {
             store.settings.pinMode = .floating
@@ -53,10 +56,25 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
         if forceDark {
             store.settings.appearanceMode = .dark
         }
+        if seedScheduleDemo && store.scheduleEntries.isEmpty {
+            store.scheduleSettings.semesterStartDate = ScheduleSettings.mondayOfWeek(containing: Date())
+            store.scheduleEntries = [
+                ScheduleEntry(courseName: "高等数学", location: "十教北 201", teacher: "张教授", weekday: .monday, startPeriod: 1, endPeriod: 2, startWeek: 1, endWeek: 16, weekParity: .all, colorHex: "#4DA3FF"),
+                ScheduleEntry(courseName: "数据结构与算法", location: "十一教南 305", teacher: "李老师", weekday: .tuesday, startPeriod: 3, endPeriod: 4, startWeek: 1, endWeek: 16, weekParity: .all, colorHex: "#A78BFA"),
+                ScheduleEntry(courseName: "大学英语", location: "八教 402", teacher: "王老师", weekday: .wednesday, startPeriod: 5, endPeriod: 6, startWeek: 1, endWeek: 16, weekParity: .all, colorHex: "#34D399"),
+                ScheduleEntry(courseName: "植物学实验", location: "生科楼 B204", teacher: "陈老师", weekday: .thursday, startPeriod: 5, endPeriod: 7, startWeek: 1, endWeek: 16, weekParity: .odd, colorHex: "#F472B6"),
+                ScheduleEntry(courseName: "军事理论", location: "大礼堂", teacher: "赵老师", weekday: .friday, startPeriod: 9, endPeriod: 10, startWeek: 1, endWeek: 12, weekParity: .even, colorHex: "#FB923C")
+            ]
+        }
 
         let actions = AppActions(
             applySizePreset: { [weak self] preset in
                 self?.windowController.applySizePreset(preset, animated: true)
+            },
+            toggleScheduleDrawer: { [weak self] in
+                guard let self else { return }
+                self.scheduleDrawerController.toggle(relativeTo: self.windowController.window.frame)
+                self.menuBarController.refresh()
             },
             openQuickCapture: { [weak self] in
                 self?.quickCaptureController.present()
@@ -80,6 +98,11 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
 
         let rootView = MainGlassRootView(store: store, actions: actions)
         self.windowController = DesktopGlassWindowController(store: store, rootView: rootView)
+        self.scheduleDrawerController = ScheduleDrawerWindowController(store: store) { [weak self] entry in
+            guard let self else { return }
+            let linkedCourse = self.store.ensureCourseForScheduleEntry(entry)
+            self.quickCaptureController.present(prefillCourseId: linkedCourse.id, prefillTitle: "")
+        }
         self.quickCaptureController = QuickCapturePanelController(store: store)
         self.menuBarController = MenuBarController(store: store)
 
@@ -88,6 +111,15 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
         }
 
         // Wire callbacks
+        windowController.onFrameChanged = { [weak self] mainFrame in
+            self?.scheduleDrawerController.repositionIfOpen(relativeTo: mainFrame)
+        }
+        windowController.onVisibilityChanged = { [weak self] isVisible in
+            if !isVisible {
+                self?.scheduleDrawerController.close(animated: false)
+                self?.menuBarController.refresh()
+            }
+        }
         store.onDataChanged = { [weak self] in
             guard let self else { return }
             self.menuBarController.refresh()
@@ -96,6 +128,7 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
         store.onSettingsChanged = { [weak self] in
             guard let self else { return }
             self.windowController.applySettings(self.store.settings)
+            self.scheduleDrawerController.applySettings(self.store.settings)
             self.quickCaptureController.applySettings(self.store.settings)
             self.hotKeyService.setEnabled(self.store.settings.globalHotKeyEnabled) { [weak self] in
                 self?.quickCaptureController.toggle()
@@ -106,6 +139,15 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
 
         menuBarController.onToggleMainWindow = { [weak self] in
             self?.windowController.toggleVisibility()
+            self?.menuBarController.refresh()
+        }
+        menuBarController.onToggleScheduleDrawer = { [weak self] in
+            guard let self else { return }
+            if !self.windowController.isVisible {
+                self.windowController.showWindow(activate: true)
+            }
+            self.scheduleDrawerController.toggle(relativeTo: self.windowController.window.frame)
+            self.menuBarController.refresh()
         }
         menuBarController.onOpenQuickCapture = { [weak self] in
             self?.quickCaptureController.toggle()
@@ -151,6 +193,10 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
         }
 
         windowController.showWindow(activate: forceFloating)
+        if showScheduleOnStart {
+            scheduleDrawerController.open(relativeTo: windowController.window.frame, animated: false)
+            menuBarController.refresh()
+        }
         if showQuickCaptureOnStart {
             quickCaptureController.present()
         }
@@ -190,6 +236,7 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
 @MainActor
 struct AppActions {
     let applySizePreset: @MainActor (WindowSizePreset) -> Void
+    let toggleScheduleDrawer: @MainActor () -> Void
     let openQuickCapture: @MainActor () -> Void
     let toggleLaunchAtLogin: @MainActor (Bool) -> Void
     let sendTestNotification: @MainActor (@escaping @MainActor (String) -> Void) -> Void

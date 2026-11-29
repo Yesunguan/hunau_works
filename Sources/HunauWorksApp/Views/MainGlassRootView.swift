@@ -201,6 +201,24 @@ struct MainGlassRootView: View {
                         .help("搜索作业")
                     }
 
+                    // Schedule drawer toggle button (always visible across all window sizes)
+                    let isScheduleOpen = store.isScheduleDrawerOpen
+                    Button {
+                        actions.toggleScheduleDrawer()
+                    } label: {
+                        Image(systemName: "calendar.day.timeline.left")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(isScheduleOpen ? Color(hex: "#60A5FA") : .primary)
+                            .frame(width: 26, height: 26)
+                            .glassEffect(
+                                isScheduleOpen ? .regular.tint(Color(hex: "#60A5FA").opacity(0.42)).interactive() : .regular.interactive(),
+                                in: .circle
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffectID("scheduleBtn", in: glassNamespace)
+                    .help(isScheduleOpen ? "折叠收起课程表" : "展开课程表")
+
                     // Pin mode toggle: Desktop Sticker <-> Always On Top
                     let isFloating = store.settings.pinMode == .floating
                     Button {
