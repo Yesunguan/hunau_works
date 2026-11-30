@@ -69,6 +69,63 @@ public enum WeekParity: String, Codable, CaseIterable, Sendable {
     }
 }
 
+public enum SchedulePeriodDisplayMode: String, Codable, CaseIterable, Sendable {
+    case big
+    case small
+
+    public var label: String {
+        switch self {
+        case .big: return "大课"
+        case .small: return "小课"
+        }
+    }
+
+    public var detailLabel: String {
+        switch self {
+        case .big: return "大课（6大节 · 2节联排）"
+        case .small: return "小课（12小节 · 45分钟）"
+        }
+    }
+}
+
+public struct BigPeriodSlot: Identifiable, Hashable, Sendable {
+    public let index: Int
+    public let startPeriod: Int
+    public let endPeriod: Int
+    public let startMinutes: Int
+    public let endMinutes: Int
+
+    public var id: Int { index }
+
+    public init(index: Int, startPeriod: Int, endPeriod: Int, startMinutes: Int, endMinutes: Int) {
+        self.index = index
+        self.startPeriod = startPeriod
+        self.endPeriod = endPeriod
+        self.startMinutes = startMinutes
+        self.endMinutes = endMinutes
+    }
+
+    public var titleText: String {
+        "第\(index)大节"
+    }
+
+    public var periodRangeText: String {
+        "\(startPeriod)–\(endPeriod)节"
+    }
+
+    public var startTimeText: String {
+        PeriodSlot.formatMinutes(startMinutes)
+    }
+
+    public var endTimeText: String {
+        PeriodSlot.formatMinutes(endMinutes)
+    }
+
+    public var timeRangeText: String {
+        "\(startTimeText)–\(endTimeText)"
+    }
+}
+
 public struct PeriodSlot: Identifiable, Codable, Hashable, Sendable {
     public var period: Int
     /// Minutes from midnight (e.g. 08:00 = 480)
@@ -101,8 +158,32 @@ public struct PeriodSlot: Identifiable, Codable, Hashable, Sendable {
         return String(format: "%02d:%02d", clamped / 60, clamped % 60)
     }
 
-    /// 湖南农业大学常规本科作息时间表（1–12 节），用户可在设置中自由微调
+    /// 湖南农业大学本科作息时间表（1–12 小节 / 6 大节，每大节 45+10+45 分钟），用户可在设置中自由微调
     public static func hunauDefaultSlots() -> [PeriodSlot] {
+        [
+            // 第1大节 08:00–09:40
+            PeriodSlot(period: 1,  startMinutes: 8 * 60 + 0,   endMinutes: 8 * 60 + 45),
+            PeriodSlot(period: 2,  startMinutes: 8 * 60 + 55,  endMinutes: 9 * 60 + 40),
+            // 第2大节 10:05–11:45
+            PeriodSlot(period: 3,  startMinutes: 10 * 60 + 5,  endMinutes: 10 * 60 + 50),
+            PeriodSlot(period: 4,  startMinutes: 11 * 60 + 0,  endMinutes: 11 * 60 + 45),
+            // 第3大节 14:30–16:10
+            PeriodSlot(period: 5,  startMinutes: 14 * 60 + 30, endMinutes: 15 * 60 + 15),
+            PeriodSlot(period: 6,  startMinutes: 15 * 60 + 25, endMinutes: 16 * 60 + 10),
+            // 第4大节 16:35–18:15
+            PeriodSlot(period: 7,  startMinutes: 16 * 60 + 35, endMinutes: 17 * 60 + 20),
+            PeriodSlot(period: 8,  startMinutes: 17 * 60 + 30, endMinutes: 18 * 60 + 15),
+            // 第5大节 19:30–21:10
+            PeriodSlot(period: 9,  startMinutes: 19 * 60 + 30, endMinutes: 20 * 60 + 15),
+            PeriodSlot(period: 10, startMinutes: 20 * 60 + 25, endMinutes: 21 * 60 + 10),
+            // 第6大节 21:20–23:00
+            PeriodSlot(period: 11, startMinutes: 21 * 60 + 20, endMinutes: 22 * 60 + 5),
+            PeriodSlot(period: 12, startMinutes: 22 * 60 + 15, endMinutes: 23 * 60 + 0)
+        ]
+    }
+
+    /// Previous default slots used before the HUNAU bell schedule calibration, for seamless migration.
+    public static func legacyHunauDefaultSlots() -> [PeriodSlot] {
         [
             PeriodSlot(period: 1,  startMinutes: 8 * 60 + 0,   endMinutes: 8 * 60 + 45),
             PeriodSlot(period: 2,  startMinutes: 8 * 60 + 55,  endMinutes: 9 * 60 + 40),
@@ -178,6 +259,15 @@ public struct ScheduleEntry: Identifiable, Codable, Hashable, Sendable {
         startPeriod == endPeriod ? "第\(startPeriod)节" : "\(startPeriod)–\(endPeriod)节"
     }
 
+    public func periodLabel(mode: SchedulePeriodDisplayMode) -> String {
+        if mode == .big && startPeriod % 2 == 1 && endPeriod % 2 == 0 {
+            let startBig = (startPeriod + 1) / 2
+            let endBig = endPeriod / 2
+            return startBig == endBig ? "第\(startBig)大节" : "第\(startBig)–\(endBig)大节"
+        }
+        return periodRangeText
+    }
+
     public var weekRangeText: String {
         let base = startWeek == endWeek ? "第\(startWeek)周" : "\(startWeek)–\(endWeek)周"
         return weekParity == .all ? base : "\(base)(\(weekParity.shortTag))"
@@ -197,18 +287,20 @@ public struct ScheduleSettings: Codable, Equatable, Sendable {
     public var preClassReminderEnabled: Bool
     public var preClassReminderMinutes: Int
     public var periodSlots: [PeriodSlot]
+    public var periodDisplayMode: SchedulePeriodDisplayMode
     public var drawerWidth: Double
     public var drawerFrame: WindowFrameRect?
 
     public init(
         semesterStartDate: Date = ScheduleSettings.defaultSemesterMonday(),
         totalWeeks: Int = 20,
-        showWeekend: Bool = false,
+        showWeekend: Bool = true,
         showInactiveCourses: Bool = true,
         preClassReminderEnabled: Bool = false,
         preClassReminderMinutes: Int = 15,
         periodSlots: [PeriodSlot] = PeriodSlot.hunauDefaultSlots(),
-        drawerWidth: Double = 650,
+        periodDisplayMode: SchedulePeriodDisplayMode = .big,
+        drawerWidth: Double = 700,
         drawerFrame: WindowFrameRect? = nil
     ) {
         self.semesterStartDate = semesterStartDate
@@ -218,6 +310,7 @@ public struct ScheduleSettings: Codable, Equatable, Sendable {
         self.preClassReminderEnabled = preClassReminderEnabled
         self.preClassReminderMinutes = max(5, min(60, preClassReminderMinutes))
         self.periodSlots = periodSlots.isEmpty ? PeriodSlot.hunauDefaultSlots() : periodSlots
+        self.periodDisplayMode = periodDisplayMode
         self.drawerWidth = max(460, min(1200, drawerWidth))
         self.drawerFrame = drawerFrame
     }
@@ -230,6 +323,7 @@ public struct ScheduleSettings: Codable, Equatable, Sendable {
         case preClassReminderEnabled
         case preClassReminderMinutes
         case periodSlots
+        case periodDisplayMode
         case drawerWidth
         case drawerFrame
     }
@@ -239,13 +333,26 @@ public struct ScheduleSettings: Codable, Equatable, Sendable {
         let semesterStartDate = try container.decodeIfPresent(Date.self, forKey: .semesterStartDate)
             ?? ScheduleSettings.defaultSemesterMonday()
         let totalWeeks = try container.decodeIfPresent(Int.self, forKey: .totalWeeks) ?? 20
-        let showWeekend = try container.decodeIfPresent(Bool.self, forKey: .showWeekend) ?? false
+        let decodedDisplayMode = try container.decodeIfPresent(SchedulePeriodDisplayMode.self, forKey: .periodDisplayMode)
+        let isUpgradingBeforeDisplayMode = (decodedDisplayMode == nil)
+
+        // One-time upgrade for pre-big-mode stores: default to 7-day view and calibrated HUNAU bell times
+        // while preserving any custom user-edited periodSlots and respecting future showWeekend toggles.
+        let decodedShowWeekend = try container.decodeIfPresent(Bool.self, forKey: .showWeekend)
+        let showWeekend = isUpgradingBeforeDisplayMode ? true : (decodedShowWeekend ?? true)
         let showInactiveCourses = try container.decodeIfPresent(Bool.self, forKey: .showInactiveCourses) ?? true
         let preClassReminderEnabled = try container.decodeIfPresent(Bool.self, forKey: .preClassReminderEnabled) ?? false
         let preClassReminderMinutes = try container.decodeIfPresent(Int.self, forKey: .preClassReminderMinutes) ?? 15
-        let periodSlots = try container.decodeIfPresent([PeriodSlot].self, forKey: .periodSlots)
-            ?? PeriodSlot.hunauDefaultSlots()
-        let drawerWidth = try container.decodeIfPresent(Double.self, forKey: .drawerWidth) ?? 650
+
+        let rawSlots = try container.decodeIfPresent([PeriodSlot].self, forKey: .periodSlots) ?? []
+        let periodSlots: [PeriodSlot]
+        if rawSlots.isEmpty || (isUpgradingBeforeDisplayMode && rawSlots == PeriodSlot.legacyHunauDefaultSlots()) {
+            periodSlots = PeriodSlot.hunauDefaultSlots()
+        } else {
+            periodSlots = rawSlots
+        }
+
+        let drawerWidth = try container.decodeIfPresent(Double.self, forKey: .drawerWidth) ?? 700
         let drawerFrame = try container.decodeIfPresent(WindowFrameRect.self, forKey: .drawerFrame)
 
         self.init(
@@ -256,6 +363,7 @@ public struct ScheduleSettings: Codable, Equatable, Sendable {
             preClassReminderEnabled: preClassReminderEnabled,
             preClassReminderMinutes: preClassReminderMinutes,
             periodSlots: periodSlots,
+            periodDisplayMode: decodedDisplayMode ?? .big,
             drawerWidth: drawerWidth,
             drawerFrame: drawerFrame
         )
@@ -278,6 +386,24 @@ public struct ScheduleSettings: Codable, Equatable, Sendable {
 
     public func slot(for period: Int) -> PeriodSlot? {
         periodSlots.first { $0.period == period }
+    }
+
+    /// Groups 1–12 small periods into 6 paired big periods (1–2, 3–4, 5–6, 7–8, 9–10, 11–12).
+    public func bigPeriodSlots() -> [BigPeriodSlot] {
+        let defaults = PeriodSlot.hunauDefaultSlots()
+        return (1...6).map { bigIndex in
+            let pStart = (bigIndex - 1) * 2 + 1
+            let pEnd = bigIndex * 2
+            let first = slot(for: pStart) ?? defaults[pStart - 1]
+            let second = slot(for: pEnd) ?? defaults[pEnd - 1]
+            return BigPeriodSlot(
+                index: bigIndex,
+                startPeriod: pStart,
+                endPeriod: pEnd,
+                startMinutes: first.startMinutes,
+                endMinutes: second.endMinutes
+            )
+        }
     }
 
     public func timeRangeText(startPeriod: Int, endPeriod: Int) -> String {
@@ -421,7 +547,8 @@ public enum ScheduleCalculator {
 
                 let locationPart = entry.location.isEmpty ? "" : " · 地点：\(entry.location)"
                 let title = "上课提醒 · \(entry.courseName)"
-                let body = "\(lead) 分钟后上课（\(startSlot.startTimeText)，\(entry.periodRangeText)）\(locationPart)"
+                let periodText = entry.periodLabel(mode: scheduleSettings.periodDisplayMode)
+                let body = "\(lead) 分钟后上课（\(startSlot.startTimeText)，\(periodText)）\(locationPart)"
                 let id = "hunau_works.class.\(entry.id.uuidString).w\(week).d\(weekday.rawValue)"
                 results.append(
                     ReminderRequest(

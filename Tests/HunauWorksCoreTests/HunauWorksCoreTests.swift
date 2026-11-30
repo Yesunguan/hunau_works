@@ -538,6 +538,83 @@ enum HunauWorksTestRunner {
             try assertEqual(reloaded.scheduleSettings.drawerWidth, 720)
         }
 
+        run("大课/小课模式、默认7天含周末、农大校准作息及旧配置无损升级") {
+            let defaults = ScheduleSettings()
+            try assertEqual(defaults.periodDisplayMode, .big)
+            try assertEqual(defaults.showWeekend, true)
+
+            let bigSlots = defaults.bigPeriodSlots()
+            try assertEqual(bigSlots.count, 6)
+            try assertEqual(bigSlots[0].timeRangeText, "08:00–09:40")
+            try assertEqual(bigSlots[1].timeRangeText, "10:05–11:45")
+            try assertEqual(bigSlots[2].timeRangeText, "14:30–16:10")
+            try assertEqual(bigSlots[3].timeRangeText, "16:35–18:15")
+            try assertEqual(bigSlots[4].timeRangeText, "19:30–21:10")
+            try assertEqual(bigSlots[5].timeRangeText, "21:20–23:00")
+
+            let entry = ScheduleEntry(courseName: "高等数学", weekday: .saturday, startPeriod: 3, endPeriod: 4)
+            try assertEqual(entry.periodLabel(mode: .big), "第2大节")
+            try assertEqual(entry.periodLabel(mode: .small), "3–4节")
+
+            // Simulate upgrading a store saved before big/small mode existed (old legacy HUNAU bell times + showWeekend=false)
+            let tempDir = try makeTempDir()
+            defer { try? FileManager.default.removeItem(at: tempDir) }
+            let storeURL = tempDir.appendingPathComponent("upgrade.json")
+            let persistence = PersistenceService(fileURL: storeURL)
+
+            let legacySlotsJSON = try String(data: JSONEncoder().encode(PeriodSlot.legacyHunauDefaultSlots()), encoding: .utf8)!
+            let oldStoreJSON = """
+            {
+              "schemaVersion": 2,
+              "courses": [],
+              "items": [],
+              "settings": {
+                "pinMode": "desktopSticker",
+                "glassStyle": "clear",
+                "tintPreset": "none",
+                "appearanceMode": "system",
+                "notificationsEnabled": true,
+                "notificationsMuted": false,
+                "defaultReminderMinutes": [1440, 120],
+                "globalHotKeyEnabled": true,
+                "launchAtLoginEnabled": false,
+                "sortOrder": "dueDate",
+                "cornerRadius": 26
+              },
+              "scheduleEntries": [],
+              "scheduleSettings": {
+                "semesterStartDate": "2026-09-07T00:00:00Z",
+                "totalWeeks": 20,
+                "showWeekend": false,
+                "showInactiveCourses": true,
+                "preClassReminderEnabled": false,
+                "preClassReminderMinutes": 15,
+                "periodSlots": \(legacySlotsJSON),
+                "drawerWidth": 650,
+                "drawerFrame": {"x": 900, "y": 500, "width": 650, "height": 580}
+              }
+            }
+            """.data(using: .utf8)!
+
+            let upgraded = try persistence.decode(data: oldStoreJSON)
+            try assertEqual(upgraded.scheduleSettings.periodDisplayMode, .big)
+            try assertEqual(upgraded.scheduleSettings.showWeekend, true)
+            try assertEqual(upgraded.scheduleSettings.bigPeriodSlots()[1].endTimeText, "11:45")
+            try assertEqual(upgraded.scheduleSettings.bigPeriodSlots()[3].timeRangeText, "16:35–18:15")
+            try assertEqual(upgraded.scheduleSettings.bigPeriodSlots()[4].startTimeText, "19:30")
+            try assertEqual(upgraded.scheduleSettings.drawerFrame?.x, 900)
+
+            // Once saved with explicit user preferences (e.g. small mode + 5 days), reload must preserve them
+            let store = HomeworkStore(persistence: persistence)
+            store.updateScheduleSettings {
+                $0.periodDisplayMode = .small
+                $0.showWeekend = false
+            }
+            let reloaded = HomeworkStore(persistence: persistence)
+            try assertEqual(reloaded.scheduleSettings.periodDisplayMode, .small)
+            try assertEqual(reloaded.scheduleSettings.showWeekend, false)
+        }
+
         print("Test Summary: \(passed) passed, \(failed) failed.")
         if failed > 0 {
             exit(1)

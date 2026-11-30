@@ -23,8 +23,13 @@ struct ScheduleDrawerView: View {
     @State private var showSettingsPopover = false
     @State private var importFeedback: String? = nil
 
-    private let rowHeight: CGFloat = 46
-    private let gutterWidth: CGFloat = 48
+    private let smallRowHeight: CGFloat = 46
+    private let bigRowHeight: CGFloat = 78
+    private let gutterWidth: CGFloat = 54
+
+    private var isBigMode: Bool {
+        store.scheduleSettings.periodDisplayMode == .big
+    }
 
     private var visibleWeekdays: [Weekday] {
         store.scheduleSettings.showWeekend
@@ -173,6 +178,35 @@ struct ScheduleDrawerView: View {
 
             GlassEffectContainer(spacing: 8) {
                 HStack(spacing: 5) {
+                    // Big / Small period mode switcher (defaults to 大课 6-block mode)
+                    HStack(spacing: 2) {
+                        ForEach(SchedulePeriodDisplayMode.allCases, id: \.self) { mode in
+                            let selected = store.scheduleSettings.periodDisplayMode == mode
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    store.updateScheduleSettings { $0.periodDisplayMode = mode }
+                                }
+                            } label: {
+                                Text(mode.label)
+                                    .font(.system(size: 10.5, weight: selected ? .bold : .medium))
+                                    .foregroundStyle(selected ? .primary : .secondary)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3.5)
+                                    .background {
+                                        if selected {
+                                            Capsule().fill(Color.accentColor.opacity(0.32))
+                                        }
+                                    }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(2)
+                    .fixedSize()
+                    .glassEffect(.regular.interactive(), in: .capsule)
+                    .glassEffectID("periodModeToggle", in: drawerNamespace)
+                    .help("切换大课（6大节联排）与小课（12小节）视图")
+
                     Button {
                         withAnimation(.easeInOut(duration: 0.2)) {
                             store.updateScheduleSettings { $0.showWeekend.toggle() }
@@ -192,7 +226,7 @@ struct ScheduleDrawerView: View {
                     }
                     .buttonStyle(.plain)
                     .glassEffectID("weekendToggle", in: drawerNamespace)
-                    .help("切换显示 5 天或 7 天")
+                    .help("切换显示 7 天（含周末）或 5 天（周一至周五）")
 
                     Button {
                         withAnimation(.easeInOut(duration: 0.2)) {
@@ -367,12 +401,15 @@ struct ScheduleDrawerView: View {
 
     private func timetableGrid(now: Date, rawCurrentWeek: Int) -> some View {
         let today = Weekday.from(date: now)
-        let slots = store.scheduleSettings.periodSlots.sorted { $0.period < $1.period }
+        let smallSlots = store.scheduleSettings.periodSlots.sorted { $0.period < $1.period }
+        let bigSlots = store.scheduleSettings.bigPeriodSlots()
 
         return VStack(spacing: 4) {
             // Weekday Header Row
             HStack(spacing: 4) {
-                Color.clear
+                Text(isBigMode ? "大节" : "小节")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.tertiary)
                     .frame(width: gutterWidth, height: 32)
 
                 ForEach(visibleWeekdays) { day in
@@ -411,29 +448,62 @@ struct ScheduleDrawerView: View {
                 ScrollView {
                     HStack(alignment: .top, spacing: 4) {
                         // Left Period & Bell Time Gutter
-                        VStack(spacing: 0) {
-                            ForEach(slots) { slot in
-                                VStack(spacing: 1) {
-                                    Text("\(slot.period)")
-                                        .font(.system(size: 11, weight: .bold, design: .rounded))
-                                        .foregroundStyle(.primary)
-                                    Text(slot.startTimeText)
-                                        .font(.system(size: 8.5, design: .rounded))
-                                        .foregroundStyle(.secondary)
-                                    Text(slot.endTimeText)
-                                        .font(.system(size: 8, design: .rounded))
-                                        .foregroundStyle(.tertiary)
+                        if isBigMode {
+                            VStack(spacing: 0) {
+                                ForEach(bigSlots) { bigSlot in
+                                    VStack(spacing: 1.5) {
+                                        Text("第\(bigSlot.index)大节")
+                                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                                            .foregroundStyle(.primary)
+                                        Text(bigSlot.startTimeText)
+                                            .font(.system(size: 9, weight: .medium, design: .rounded))
+                                            .foregroundStyle(.secondary)
+                                        Text(bigSlot.endTimeText)
+                                            .font(.system(size: 8.5, design: .rounded))
+                                            .foregroundStyle(.tertiary)
+                                        Text(bigSlot.periodRangeText)
+                                            .font(.system(size: 8, design: .rounded))
+                                            .foregroundStyle(.quaternary)
+                                    }
+                                    .frame(width: gutterWidth, height: bigRowHeight)
+                                    .overlay(alignment: .bottom) {
+                                        if bigSlot.index == 2 || bigSlot.index == 4 {
+                                            Rectangle()
+                                                .fill(Color.primary.opacity(0.18))
+                                                .frame(height: 1)
+                                        } else {
+                                            Rectangle()
+                                                .fill(Color.primary.opacity(0.06))
+                                                .frame(height: 0.5)
+                                        }
+                                    }
                                 }
-                                .frame(width: gutterWidth, height: rowHeight)
-                                .overlay(alignment: .bottom) {
-                                    if slot.period == 4 || slot.period == 8 {
-                                        Rectangle()
-                                            .fill(Color.primary.opacity(0.16))
-                                            .frame(height: 1)
-                                    } else {
-                                        Rectangle()
-                                            .fill(Color.primary.opacity(0.06))
-                                            .frame(height: 0.5)
+                            }
+                        } else {
+                            VStack(spacing: 0) {
+                                ForEach(smallSlots) { slot in
+                                    VStack(spacing: 1) {
+                                        Text("\(slot.period)")
+                                            .font(.system(size: 11, weight: .bold, design: .rounded))
+                                            .foregroundStyle(.primary)
+                                        Text(slot.startTimeText)
+                                            .font(.system(size: 8.5, design: .rounded))
+                                            .foregroundStyle(.secondary)
+                                        Text(slot.endTimeText)
+                                            .font(.system(size: 8, design: .rounded))
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                    .frame(width: gutterWidth, height: smallRowHeight)
+                                    .overlay(alignment: .bottom) {
+                                        if slot.period == 4 || slot.period == 8 {
+                                            Rectangle()
+                                                .fill(Color.primary.opacity(0.18))
+                                                .frame(height: 1)
+                                        } else {
+                                            Rectangle()
+                                                .fill(Color.primary.opacity(0.06))
+                                                .frame(height: 0.5)
+                                        }
                                     }
                                 }
                             }
@@ -441,7 +511,7 @@ struct ScheduleDrawerView: View {
 
                         // Weekday Columns
                         ForEach(visibleWeekdays) { day in
-                            weekdayColumn(day: day, slots: slots)
+                            weekdayColumn(day: day, smallSlots: smallSlots, bigSlots: bigSlots)
                         }
                     }
                     .padding(.bottom, 6)
@@ -455,7 +525,7 @@ struct ScheduleDrawerView: View {
         }
     }
 
-    private func weekdayColumn(day: Weekday, slots: [PeriodSlot]) -> some View {
+    private func weekdayColumn(day: Weekday, smallSlots: [PeriodSlot], bigSlots: [BigPeriodSlot]) -> some View {
         let entriesForDay = store.scheduleEntries
             .filter { entry in
                 guard entry.weekday == day else { return false }
@@ -468,40 +538,69 @@ struct ScheduleDrawerView: View {
                 return lhs.startPeriod < rhs.startPeriod
             }
 
+        let unitHeight: CGFloat = isBigMode ? (bigRowHeight / 2.0) : smallRowHeight
+
         return ZStack(alignment: .topLeading) {
             // Clickable empty cells
-            VStack(spacing: 0) {
-                ForEach(slots) { slot in
-                    EmptyPeriodSlotCell {
-                        editorDraft = EditorDraft(
-                            existingEntry: nil,
-                            weekday: day,
-                            startPeriod: slot.period,
-                            endPeriod: min(slot.period + 1, 12)
-                        )
+            if isBigMode {
+                VStack(spacing: 0) {
+                    ForEach(bigSlots) { bigSlot in
+                        EmptyPeriodSlotCell {
+                            editorDraft = EditorDraft(
+                                existingEntry: nil,
+                                weekday: day,
+                                startPeriod: bigSlot.startPeriod,
+                                endPeriod: bigSlot.endPeriod
+                            )
+                        }
+                        .frame(height: bigRowHeight)
+                        .overlay(alignment: .bottom) {
+                            if bigSlot.index == 2 || bigSlot.index == 4 {
+                                Rectangle()
+                                    .fill(Color.primary.opacity(0.18))
+                                    .frame(height: 1)
+                            } else {
+                                Rectangle()
+                                    .fill(Color.primary.opacity(0.06))
+                                    .frame(height: 0.5)
+                            }
+                        }
                     }
-                    .frame(height: rowHeight)
-                    .overlay(alignment: .bottom) {
-                        if slot.period == 4 || slot.period == 8 {
-                            Rectangle()
-                                .fill(Color.primary.opacity(0.16))
-                                .frame(height: 1)
-                        } else {
-                            Rectangle()
-                                .fill(Color.primary.opacity(0.06))
-                                .frame(height: 0.5)
+                }
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(smallSlots) { slot in
+                        EmptyPeriodSlotCell {
+                            editorDraft = EditorDraft(
+                                existingEntry: nil,
+                                weekday: day,
+                                startPeriod: slot.period,
+                                endPeriod: min(slot.period + 1, 12)
+                            )
+                        }
+                        .frame(height: smallRowHeight)
+                        .overlay(alignment: .bottom) {
+                            if slot.period == 4 || slot.period == 8 {
+                                Rectangle()
+                                    .fill(Color.primary.opacity(0.18))
+                                    .frame(height: 1)
+                            } else {
+                                Rectangle()
+                                    .fill(Color.primary.opacity(0.06))
+                                    .frame(height: 0.5)
+                            }
                         }
                     }
                 }
             }
 
-            // Course cards
+            // Course cards (automatically scaled to either 6-big-period or 12-small-period grid)
             ForEach(entriesForDay) { entry in
                 let isActive = entry.isActive(inWeek: displayWeek)
                 ScheduleCourseCard(
                     entry: entry,
                     isActiveInDisplayWeek: isActive,
-                    cardHeight: CGFloat(entry.periodSpan) * rowHeight - 4,
+                    cardHeight: CGFloat(entry.periodSpan) * unitHeight - 4,
                     onTap: {
                         editorDraft = EditorDraft(
                             existingEntry: entry,
@@ -520,7 +619,7 @@ struct ScheduleDrawerView: View {
                     }
                 )
                 .padding(.horizontal, 2)
-                .offset(y: CGFloat(entry.startPeriod - 1) * rowHeight + 2)
+                .offset(y: CGFloat(entry.startPeriod - 1) * unitHeight + 2)
                 .zIndex(isActive ? 2 : 1)
             }
         }
@@ -800,9 +899,16 @@ private struct ScheduleEntryEditorSheet: View {
                         }
                     }
 
-                    // Time slots
+                    // Time slots (adapts cleanly to Big / Small mode)
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("上课时间：\(weekday.shortLabel) · \(store.scheduleSettings.timeRangeText(startPeriod: startPeriod, endPeriod: endPeriod))")
+                        let mode = store.scheduleSettings.periodDisplayMode
+                        let previewLabel = ScheduleEntry(
+                            courseName: "",
+                            weekday: weekday,
+                            startPeriod: startPeriod,
+                            endPeriod: endPeriod
+                        ).periodLabel(mode: mode)
+                        Text("上课时间：\(weekday.shortLabel) · \(previewLabel) · \(store.scheduleSettings.timeRangeText(startPeriod: startPeriod, endPeriod: endPeriod))")
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(.secondary)
 
@@ -813,30 +919,70 @@ private struct ScheduleEntryEditorSheet: View {
                                 }
                             }
                             .labelsHidden()
-                            .frame(width: 82)
+                            .frame(width: 78)
 
-                            Picker("开始节次", selection: $startPeriod) {
-                                ForEach(1...12, id: \.self) { p in
-                                    Text("第 \(p) 节").tag(p)
+                            if mode == .big {
+                                let bigSlots = store.scheduleSettings.bigPeriodSlots()
+                                let startBig = max(1, min(6, (startPeriod + 1) / 2))
+                                let endBig = max(startBig, min(6, (endPeriod + 1) / 2))
+
+                                Picker("开始大节", selection: Binding(
+                                    get: { startBig },
+                                    set: { newBig in
+                                        let wasSingle = (endBig == startBig)
+                                        startPeriod = (newBig - 1) * 2 + 1
+                                        if wasSingle || endPeriod < newBig * 2 {
+                                            endPeriod = newBig * 2
+                                        }
+                                    }
+                                )) {
+                                    ForEach(bigSlots) { slot in
+                                        Text("\(slot.titleText)（\(slot.startTimeText)）").tag(slot.index)
+                                    }
                                 }
-                            }
-                            .labelsHidden()
-                            .frame(width: 88)
-                            .onChange(of: startPeriod) { _, newStart in
-                                if endPeriod < newStart { endPeriod = newStart }
-                            }
+                                .labelsHidden()
+                                .frame(width: 148)
 
-                            Text("至")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
+                                Text("至")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
 
-                            Picker("结束节次", selection: $endPeriod) {
-                                ForEach(startPeriod...12, id: \.self) { p in
-                                    Text("第 \(p) 节").tag(p)
+                                Picker("结束大节", selection: Binding(
+                                    get: { endBig },
+                                    set: { newEndBig in
+                                        endPeriod = max(startBig, newEndBig) * 2
+                                    }
+                                )) {
+                                    ForEach(bigSlots.filter { $0.index >= startBig }) { slot in
+                                        Text("\(slot.titleText)（\(slot.endTimeText)）").tag(slot.index)
+                                    }
                                 }
+                                .labelsHidden()
+                                .frame(width: 148)
+                            } else {
+                                Picker("开始节次", selection: $startPeriod) {
+                                    ForEach(1...12, id: \.self) { p in
+                                        Text("第 \(p) 节").tag(p)
+                                    }
+                                }
+                                .labelsHidden()
+                                .frame(width: 88)
+                                .onChange(of: startPeriod) { _, newStart in
+                                    if endPeriod < newStart { endPeriod = newStart }
+                                }
+
+                                Text("至")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+
+                                Picker("结束节次", selection: $endPeriod) {
+                                    ForEach(startPeriod...12, id: \.self) { p in
+                                        Text("第 \(p) 节").tag(p)
+                                    }
+                                }
+                                .labelsHidden()
+                                .frame(width: 88)
                             }
-                            .labelsHidden()
-                            .frame(width: 88)
                         }
                     }
 
@@ -939,7 +1085,7 @@ private struct ScheduleEntryEditorSheet: View {
             .scrollIndicators(.never)
         }
         .padding(16)
-        .frame(width: 430, height: 470)
+        .frame(width: 456, height: 470)
         .onAppear {
             if let e = draft.existingEntry {
                 courseName = e.courseName
@@ -1014,6 +1160,39 @@ private struct ScheduleSettingsPopoverView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    // Display mode & weekend preference
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("课表视图")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+
+                        Picker(
+                            "",
+                            selection: Binding(
+                                get: { store.scheduleSettings.periodDisplayMode },
+                                set: { mode in
+                                    store.updateScheduleSettings { $0.periodDisplayMode = mode }
+                                }
+                            )
+                        ) {
+                            ForEach(SchedulePeriodDisplayMode.allCases, id: \.self) { mode in
+                                Text(mode.detailLabel).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+
+                        Toggle(
+                            "显示周六、周日（7 天课表）",
+                            isOn: Binding(
+                                get: { store.scheduleSettings.showWeekend },
+                                set: { val in store.updateScheduleSettings { $0.showWeekend = val } }
+                            )
+                        )
+                        .font(.system(size: 12))
+                    }
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
+
                     // Semester configuration
                     VStack(alignment: .leading, spacing: 8) {
                         Text("学期周次")
@@ -1120,29 +1299,44 @@ private struct ScheduleSettingsPopoverView: View {
                             .buttonStyle(.bordered)
                         }
 
-                        ForEach(store.scheduleSettings.periodSlots) { slot in
-                            HStack(spacing: 8) {
-                                Text("第 \(slot.period) 节")
-                                    .font(.system(size: 11.5, weight: .medium, design: .rounded))
-                                    .frame(width: 48, alignment: .leading)
+                        ForEach(store.scheduleSettings.bigPeriodSlots()) { bigSlot in
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text("\(bigSlot.titleText)（\(bigSlot.timeRangeText)）")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(Color(hex: "#4DA3FF"))
+                                    Spacer()
+                                    Text(bigSlot.periodRangeText)
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(.tertiary)
+                                }
 
-                                DatePicker(
-                                    "",
-                                    selection: slotTimeBinding(period: slot.period, isStart: true),
-                                    displayedComponents: .hourAndMinute
-                                )
-                                .labelsHidden()
+                                ForEach([bigSlot.startPeriod, bigSlot.endPeriod], id: \.self) { periodNum in
+                                    HStack(spacing: 8) {
+                                        Text("第 \(periodNum) 节")
+                                            .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                                            .frame(width: 48, alignment: .leading)
 
-                                Text("–")
-                                    .foregroundStyle(.secondary)
+                                        DatePicker(
+                                            "",
+                                            selection: slotTimeBinding(period: periodNum, isStart: true),
+                                            displayedComponents: .hourAndMinute
+                                        )
+                                        .labelsHidden()
 
-                                DatePicker(
-                                    "",
-                                    selection: slotTimeBinding(period: slot.period, isStart: false),
-                                    displayedComponents: .hourAndMinute
-                                )
-                                .labelsHidden()
+                                        Text("–")
+                                            .foregroundStyle(.secondary)
+
+                                        DatePicker(
+                                            "",
+                                            selection: slotTimeBinding(period: periodNum, isStart: false),
+                                            displayedComponents: .hourAndMinute
+                                        )
+                                        .labelsHidden()
+                                    }
+                                }
                             }
+                            .padding(.vertical, 2)
                         }
                     }
                     .padding(10)

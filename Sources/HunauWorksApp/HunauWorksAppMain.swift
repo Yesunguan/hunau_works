@@ -62,8 +62,9 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
                 ScheduleEntry(courseName: "高等数学", location: "十教北 201", teacher: "张教授", weekday: .monday, startPeriod: 1, endPeriod: 2, startWeek: 1, endWeek: 16, weekParity: .all, colorHex: "#4DA3FF"),
                 ScheduleEntry(courseName: "数据结构与算法", location: "十一教南 305", teacher: "李老师", weekday: .tuesday, startPeriod: 3, endPeriod: 4, startWeek: 1, endWeek: 16, weekParity: .all, colorHex: "#A78BFA"),
                 ScheduleEntry(courseName: "大学英语", location: "八教 402", teacher: "王老师", weekday: .wednesday, startPeriod: 5, endPeriod: 6, startWeek: 1, endWeek: 16, weekParity: .all, colorHex: "#34D399"),
-                ScheduleEntry(courseName: "植物学实验", location: "生科楼 B204", teacher: "陈老师", weekday: .thursday, startPeriod: 5, endPeriod: 7, startWeek: 1, endWeek: 16, weekParity: .odd, colorHex: "#F472B6"),
-                ScheduleEntry(courseName: "军事理论", location: "大礼堂", teacher: "赵老师", weekday: .friday, startPeriod: 9, endPeriod: 10, startWeek: 1, endWeek: 12, weekParity: .even, colorHex: "#FB923C")
+                ScheduleEntry(courseName: "植物学实验", location: "生科楼 B204", teacher: "陈老师", weekday: .thursday, startPeriod: 7, endPeriod: 8, startWeek: 1, endWeek: 16, weekParity: .odd, colorHex: "#F472B6"),
+                ScheduleEntry(courseName: "军事理论", location: "大礼堂", teacher: "赵老师", weekday: .friday, startPeriod: 9, endPeriod: 10, startWeek: 1, endWeek: 12, weekParity: .even, colorHex: "#FB923C"),
+                ScheduleEntry(courseName: "创新创业实践", location: "创新楼 108", teacher: "周老师", weekday: .saturday, startPeriod: 3, endPeriod: 4, startWeek: 1, endWeek: 16, weekParity: .all, colorHex: "#38BDF8")
             ]
         }
 
