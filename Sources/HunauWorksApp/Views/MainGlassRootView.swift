@@ -217,7 +217,7 @@ struct MainGlassRootView: View {
                     }
                     .buttonStyle(.plain)
                     .glassEffectID("scheduleBtn", in: glassNamespace)
-                    .help(isScheduleOpen ? "折叠收起课程表" : "展开课程表")
+                    .help(isScheduleOpen ? "关闭独立课程表窗口" : "打开独立课程表窗口")
 
                     // Pin mode toggle: Desktop Sticker <-> Always On Top
                     let isFloating = store.settings.pinMode == .floating

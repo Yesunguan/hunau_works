@@ -73,8 +73,9 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
             },
             toggleScheduleDrawer: { [weak self] in
                 guard let self else { return }
-                self.scheduleDrawerController.toggle(relativeTo: self.windowController.window.frame)
-                self.menuBarController.refresh()
+                self.scheduleDrawerController.toggle(
+                    fallbackMainFrame: self.windowController.isVisible ? self.windowController.window.frame : nil
+                )
             },
             openQuickCapture: { [weak self] in
                 self?.quickCaptureController.present()
@@ -110,15 +111,9 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
             windowController.applySizePreset(preset, animated: false)
         }
 
-        // Wire callbacks
-        windowController.onFrameChanged = { [weak self] mainFrame in
-            self?.scheduleDrawerController.repositionIfOpen(relativeTo: mainFrame)
-        }
-        windowController.onVisibilityChanged = { [weak self] isVisible in
-            if !isVisible {
-                self?.scheduleDrawerController.close(animated: false)
-                self?.menuBarController.refresh()
-            }
+        // Wire callbacks (schedule window is fully detached and manages its own frame & visibility)
+        scheduleDrawerController.onVisibilityChanged = { [weak self] _ in
+            self?.menuBarController.refresh()
         }
         store.onDataChanged = { [weak self] in
             guard let self else { return }
@@ -143,11 +138,9 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
         }
         menuBarController.onToggleScheduleDrawer = { [weak self] in
             guard let self else { return }
-            if !self.windowController.isVisible {
-                self.windowController.showWindow(activate: true)
-            }
-            self.scheduleDrawerController.toggle(relativeTo: self.windowController.window.frame)
-            self.menuBarController.refresh()
+            self.scheduleDrawerController.toggle(
+                fallbackMainFrame: self.windowController.isVisible ? self.windowController.window.frame : nil
+            )
         }
         menuBarController.onOpenQuickCapture = { [weak self] in
             self?.quickCaptureController.toggle()
@@ -194,8 +187,7 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
 
         windowController.showWindow(activate: forceFloating)
         if showScheduleOnStart {
-            scheduleDrawerController.open(relativeTo: windowController.window.frame, animated: false)
-            menuBarController.refresh()
+            scheduleDrawerController.open(fallbackMainFrame: windowController.window.frame, animated: false)
         }
         if showQuickCaptureOnStart {
             quickCaptureController.present()

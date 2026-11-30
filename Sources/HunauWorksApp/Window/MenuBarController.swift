@@ -81,7 +81,7 @@ final class MenuBarController: NSObject {
         quickItem.target = self
         menu.addItem(quickItem)
 
-        let scheduleTitle = store.isScheduleDrawerOpen ? "收起课程表" : "展开课程表"
+        let scheduleTitle = store.isScheduleDrawerOpen ? "关闭课程表窗口" : "打开课程表窗口"
         let scheduleItem = NSMenuItem(
             title: scheduleTitle,
             action: #selector(handleToggleScheduleDrawer),

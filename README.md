@@ -22,8 +22,8 @@
 | <img src="docs/images/preview_compact.png" width="280" alt="迷你贴纸模式" /> | <img src="docs/images/preview_quick_capture.png" width="420" alt="全局悬浮快记栏" /> |
 
 <p align="center">
-  <strong>可折叠侧边液态玻璃课表（点击顶栏课表按钮弹出/收起，支持湖南农大作息、单双周与 .ics 导入）</strong><br/>
-  <img src="docs/images/preview_schedule.png" width="760" alt="可折叠侧边液态玻璃课表" />
+  <strong>可拆卸独立液态玻璃课表窗口（点击顶栏课表按钮弹出/关闭，可自由拖拽与缩放并记忆独立位置，支持湖南农大作息、单双周与 .ics 导入）</strong><br/>
+  <img src="docs/images/preview_schedule.png" width="760" alt="可拆卸独立液态玻璃课表窗口" />
 </p>
 
 ---
@@ -46,8 +46,8 @@
 - **全键盘秒记 & 本地持久化备份**
   - 任意应用下按下 `⌥ + Shift + H`（无需辅助功能权限）呼出悬浮快记条，回车即存。
   - 数据本地保存于 `~/Library/Application Support/hunau_works/store.json`，支持设置内 JSON 导入导出备份与用户级 `LaunchAgent` 开机自启。
-- **可折叠侧边液态玻璃课表**
-  - 平时收起保持主面板极简，点击顶栏「课表」按钮或菜单栏即可从主窗口侧边丝滑展开独立液态玻璃课表副窗（自动贴合桌面空间与外观模式）。
+- **可拆卸独立液态玻璃课表窗口**
+  - 平时关闭保持主面板极简，点击顶栏「课表」按钮或菜单栏即可随时打开/关闭独立液态玻璃课表窗口；支持任意位置拖拽与自由缩放，自动记忆独立窗口坐标与尺寸，不随主窗口移动或隐藏而联动。
   - 预置湖南农业大学 1–12 节常规作息时间（支持在设置中自由修改），支持周一–周五 / 含周末切换、开学周次自动计算、单双周识别与「隐藏 / 半透明显示」非本周课程。
   - 顶部实时提示今日「正在上课 / 下节课及教室」，点击空格子快速排课，支持 WakeUp / 教务处 `.ics` 日历导入，课程卡片支持一键「为这门课记一条作业」联动，并可选开启课前提醒。
 
@@ -85,7 +85,7 @@ hunau_works/
 │       ├── Resources/                         # 校徽图标资源 AppBadge.png
 │       ├── HunauWorksAppMain.swift            # 应用入口与协调器
 │       ├── Services/                          # 系统通知、Carbon 全局快捷键、开机自启
-│       ├── Window/                            # NSGlassEffectView 桌面窗口、侧边课表副窗、快记面板、菜单栏
+│       ├── Window/                            # NSGlassEffectView 桌面窗口、独立课表窗口、快记面板、菜单栏
 │       └── Views/                             # 三段式 SwiftUI 液态玻璃界面、课表视图与设置面板
 ├── Tests/HunauWorksCoreTests/                 # 原生自动化测试执行器
 ├── scripts/

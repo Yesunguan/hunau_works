@@ -18,7 +18,7 @@ final class ScheduleDrawerWindow: NSWindow {
         self.hasShadow = true
         self.isMovableByWindowBackground = true
         self.minSize = NSSize(width: 460, height: 440)
-        self.maxSize = NSSize(width: 1040, height: 980)
+        self.maxSize = NSSize(width: 1200, height: 1000)
         self.isReleasedWhenClosed = false
         self.hidesOnDeactivate = false
         self.titleVisibility = .hidden
@@ -31,8 +31,10 @@ final class ScheduleDrawerWindowController: NSObject, NSWindowDelegate {
     let window: ScheduleDrawerWindow
     private let glassEffectView: NSGlassEffectView
     private let store: HomeworkStore
-    private var saveWidthTask: Task<Void, Never>?
+    private var saveFrameTask: Task<Void, Never>?
     private var isProgrammaticFrameUpdate = false
+
+    var onVisibilityChanged: (@MainActor (Bool) -> Void)?
 
     var isVisible: Bool { window.isVisible }
 
@@ -41,7 +43,8 @@ final class ScheduleDrawerWindowController: NSObject, NSWindowDelegate {
         onCreateHomeworkForEntry: @escaping @MainActor (ScheduleEntry) -> Void
     ) {
         self.store = store
-        let initialRect = NSRect(x: 0, y: 0, width: store.scheduleSettings.drawerWidth, height: 580)
+        let initialRect = Self.savedValidFrame(from: store.scheduleSettings.drawerFrame)
+            ?? NSRect(x: 0, y: 0, width: store.scheduleSettings.drawerWidth, height: 580)
         self.window = ScheduleDrawerWindow(contentRect: initialRect)
 
         let glassView = NSGlassEffectView(frame: NSRect(origin: .zero, size: initialRect.size))
@@ -73,34 +76,38 @@ final class ScheduleDrawerWindowController: NSObject, NSWindowDelegate {
         applySettings(store.settings)
     }
 
-    func toggle(relativeTo mainFrame: NSRect) {
+    func toggle(fallbackMainFrame: NSRect? = nil) {
         if window.isVisible {
             close(animated: true)
         } else {
-            open(relativeTo: mainFrame, animated: true)
+            open(fallbackMainFrame: fallbackMainFrame, animated: true)
         }
     }
 
-    func open(relativeTo mainFrame: NSRect, animated: Bool = true) {
+    func open(fallbackMainFrame: NSRect? = nil, animated: Bool = true) {
         applySettings(store.settings)
-        let targetFrame = dockFrame(relativeTo: mainFrame)
-        let placedOnLeft = targetFrame.midX < mainFrame.midX
+
+        let targetFrame: NSRect
+        if let saved = Self.savedValidFrame(from: store.scheduleSettings.drawerFrame) {
+            targetFrame = saved
+        } else {
+            let computed = initialPlacementFrame(near: fallbackMainFrame)
+            targetFrame = computed
+            persistFrameImmediately(computed)
+        }
 
         store.isScheduleDrawerOpen = true
+        onVisibilityChanged?(true)
 
         if animated {
-            let startX = placedOnLeft ? (targetFrame.minX + 26) : (targetFrame.minX - 26)
-            var startFrame = targetFrame
-            startFrame.origin.x = startX
             isProgrammaticFrameUpdate = true
             window.alphaValue = 0.0
-            window.setFrame(startFrame, display: true)
+            window.setFrame(targetFrame, display: true)
             window.orderFrontRegardless()
             window.makeKey()
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.22
+                ctx.duration = 0.18
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                window.animator().setFrame(targetFrame, display: true)
                 window.animator().alphaValue = 1.0
             } completionHandler: { [weak self] in
                 Task { @MainActor [weak self] in
@@ -118,7 +125,12 @@ final class ScheduleDrawerWindowController: NSObject, NSWindowDelegate {
     }
 
     func close(animated: Bool = true) {
+        if window.isVisible {
+            saveFrameTask?.cancel()
+            persistFrameImmediately(window.frame)
+        }
         store.isScheduleDrawerOpen = false
+        onVisibilityChanged?(false)
         guard window.isVisible else { return }
 
         if animated {
@@ -139,14 +151,6 @@ final class ScheduleDrawerWindowController: NSObject, NSWindowDelegate {
             window.orderOut(nil)
             window.alphaValue = 1.0
         }
-    }
-
-    func repositionIfOpen(relativeTo mainFrame: NSRect) {
-        guard window.isVisible, store.isScheduleDrawerOpen else { return }
-        let targetFrame = dockFrame(relativeTo: mainFrame)
-        isProgrammaticFrameUpdate = true
-        window.setFrame(targetFrame, display: true, animate: false)
-        isProgrammaticFrameUpdate = false
     }
 
     func applySettings(_ settings: AppSettings) {
@@ -178,30 +182,64 @@ final class ScheduleDrawerWindowController: NSObject, NSWindowDelegate {
 
     func windowDidResize(_ notification: Notification) {
         guard !isProgrammaticFrameUpdate else { return }
-        schedulePersistWidth()
+        schedulePersistFrame()
     }
 
-    private func schedulePersistWidth() {
-        saveWidthTask?.cancel()
-        let width = Double(window.frame.size.width)
-        saveWidthTask = Task { @MainActor [weak self] in
+    func windowDidMove(_ notification: Notification) {
+        guard !isProgrammaticFrameUpdate else { return }
+        schedulePersistFrame()
+    }
+
+    private func schedulePersistFrame() {
+        saveFrameTask?.cancel()
+        let frame = window.frame
+        saveFrameTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 350_000_000)
             guard !Task.isCancelled, let self else { return }
-            self.store.updateScheduleSettings {
-                $0.drawerWidth = max(460, min(960, width))
-            }
+            self.persistFrameImmediately(frame)
         }
     }
 
-    // MARK: - Smart Side Docking
+    private func persistFrameImmediately(_ frame: NSRect) {
+        store.scheduleSettings.drawerWidth = max(460, min(1200, Double(frame.size.width)))
+        store.scheduleSettings.drawerFrame = WindowFrameRect(
+            x: Double(frame.origin.x),
+            y: Double(frame.origin.y),
+            width: Double(frame.size.width),
+            height: Double(frame.size.height)
+        )
+        store.saveSilently()
+    }
 
-    private func dockFrame(relativeTo mainFrame: NSRect) -> NSRect {
-        let screen = NSScreen.screens.first(where: { $0.frame.intersects(mainFrame) }) ?? NSScreen.main
+    // MARK: - Independent Frame Placement
+
+    private static func savedValidFrame(from saved: WindowFrameRect?) -> NSRect? {
+        guard let saved, saved.width >= 460, saved.height >= 440 else { return nil }
+        let rect = NSRect(x: saved.x, y: saved.y, width: saved.width, height: saved.height)
+        let onSomeScreen = NSScreen.screens.contains { $0.visibleFrame.intersects(rect) }
+        return onSomeScreen ? rect : nil
+    }
+
+    /// Used only on first-time open (when no saved detached frame exists yet).
+    private func initialPlacementFrame(near mainFrame: NSRect?) -> NSRect {
+        let screen: NSScreen?
+        if let mainFrame {
+            screen = NSScreen.screens.first(where: { $0.frame.intersects(mainFrame) }) ?? NSScreen.main
+        } else {
+            screen = NSScreen.main
+        }
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let gap: CGFloat = 12
         let desiredWidth = min(CGFloat(store.scheduleSettings.drawerWidth), visible.width - 48)
-        let desiredHeight = min(max(540, mainFrame.height), visible.height - 24)
 
+        guard let mainFrame else {
+            let desiredHeight = min(600, visible.height - 48)
+            let x = visible.midX - desiredWidth / 2
+            let y = visible.midY - desiredHeight / 2
+            return NSRect(x: x, y: y, width: desiredWidth, height: desiredHeight)
+        }
+
+        let gap: CGFloat = 16
+        let desiredHeight = min(max(540, mainFrame.height), visible.height - 24)
         let leftX = mainFrame.minX - desiredWidth - gap
         let rightX = mainFrame.maxX + gap
 
@@ -211,10 +249,9 @@ final class ScheduleDrawerWindowController: NSObject, NSWindowDelegate {
         } else if rightX + desiredWidth <= visible.maxX - 12 {
             chosenX = rightX
         } else {
-            chosenX = max(visible.minX + 12, min(leftX, visible.maxX - desiredWidth - 12))
+            chosenX = max(visible.minX + 12, visible.midX - desiredWidth / 2)
         }
 
-        // Align top edge with main window and clamp vertically inside visibleFrame
         var originY = mainFrame.maxY - desiredHeight
         if originY < visible.minY + 12 {
             originY = visible.minY + 12

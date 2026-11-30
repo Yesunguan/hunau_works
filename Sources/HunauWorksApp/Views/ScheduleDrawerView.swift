@@ -274,7 +274,7 @@ struct ScheduleDrawerView: View {
                     .buttonStyle(.plain)
                     .glassEffectID("closeDrawerBtn", in: drawerNamespace)
                     .keyboardShortcut(.escape, modifiers: [])
-                    .help("折叠收起课表 (Esc)")
+                    .help("关闭课程表窗口 (Esc)")
                 }
             }
         }

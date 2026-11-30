@@ -198,6 +198,7 @@ public struct ScheduleSettings: Codable, Equatable, Sendable {
     public var preClassReminderMinutes: Int
     public var periodSlots: [PeriodSlot]
     public var drawerWidth: Double
+    public var drawerFrame: WindowFrameRect?
 
     public init(
         semesterStartDate: Date = ScheduleSettings.defaultSemesterMonday(),
@@ -207,7 +208,8 @@ public struct ScheduleSettings: Codable, Equatable, Sendable {
         preClassReminderEnabled: Bool = false,
         preClassReminderMinutes: Int = 15,
         periodSlots: [PeriodSlot] = PeriodSlot.hunauDefaultSlots(),
-        drawerWidth: Double = 650
+        drawerWidth: Double = 650,
+        drawerFrame: WindowFrameRect? = nil
     ) {
         self.semesterStartDate = semesterStartDate
         self.totalWeeks = max(1, min(30, totalWeeks))
@@ -216,7 +218,47 @@ public struct ScheduleSettings: Codable, Equatable, Sendable {
         self.preClassReminderEnabled = preClassReminderEnabled
         self.preClassReminderMinutes = max(5, min(60, preClassReminderMinutes))
         self.periodSlots = periodSlots.isEmpty ? PeriodSlot.hunauDefaultSlots() : periodSlots
-        self.drawerWidth = max(460, min(960, drawerWidth))
+        self.drawerWidth = max(460, min(1200, drawerWidth))
+        self.drawerFrame = drawerFrame
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case semesterStartDate
+        case totalWeeks
+        case showWeekend
+        case showInactiveCourses
+        case preClassReminderEnabled
+        case preClassReminderMinutes
+        case periodSlots
+        case drawerWidth
+        case drawerFrame
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let semesterStartDate = try container.decodeIfPresent(Date.self, forKey: .semesterStartDate)
+            ?? ScheduleSettings.defaultSemesterMonday()
+        let totalWeeks = try container.decodeIfPresent(Int.self, forKey: .totalWeeks) ?? 20
+        let showWeekend = try container.decodeIfPresent(Bool.self, forKey: .showWeekend) ?? false
+        let showInactiveCourses = try container.decodeIfPresent(Bool.self, forKey: .showInactiveCourses) ?? true
+        let preClassReminderEnabled = try container.decodeIfPresent(Bool.self, forKey: .preClassReminderEnabled) ?? false
+        let preClassReminderMinutes = try container.decodeIfPresent(Int.self, forKey: .preClassReminderMinutes) ?? 15
+        let periodSlots = try container.decodeIfPresent([PeriodSlot].self, forKey: .periodSlots)
+            ?? PeriodSlot.hunauDefaultSlots()
+        let drawerWidth = try container.decodeIfPresent(Double.self, forKey: .drawerWidth) ?? 650
+        let drawerFrame = try container.decodeIfPresent(WindowFrameRect.self, forKey: .drawerFrame)
+
+        self.init(
+            semesterStartDate: semesterStartDate,
+            totalWeeks: totalWeeks,
+            showWeekend: showWeekend,
+            showInactiveCourses: showInactiveCourses,
+            preClassReminderEnabled: preClassReminderEnabled,
+            preClassReminderMinutes: preClassReminderMinutes,
+            periodSlots: periodSlots,
+            drawerWidth: drawerWidth,
+            drawerFrame: drawerFrame
+        )
     }
 
     public static func defaultSemesterMonday(reference: Date = Date(), calendar: Calendar = .current) -> Date {

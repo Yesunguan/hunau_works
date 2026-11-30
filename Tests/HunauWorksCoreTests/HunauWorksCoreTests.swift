@@ -484,6 +484,60 @@ enum HunauWorksTestRunner {
             try assertEqual(reloaded.scheduleEntries.first?.location, "生科楼B204")
         }
 
+        run("独立课表窗口位置尺寸持久化与无 drawerFrame 旧数据兼容") {
+            let legacyScheduleJSON = """
+            {
+              "schemaVersion": 2,
+              "courses": [],
+              "items": [],
+              "settings": {
+                "pinMode": "desktopSticker",
+                "glassStyle": "clear",
+                "tintPreset": "none",
+                "appearanceMode": "system",
+                "notificationsEnabled": true,
+                "notificationsMuted": false,
+                "defaultReminderMinutes": [1440, 120],
+                "globalHotKeyEnabled": true,
+                "launchAtLoginEnabled": false,
+                "sortOrder": "dueDate",
+                "cornerRadius": 26
+              },
+              "scheduleEntries": [],
+              "scheduleSettings": {
+                "semesterStartDate": "2026-09-07T00:00:00Z",
+                "totalWeeks": 20,
+                "showWeekend": false,
+                "showInactiveCourses": true,
+                "preClassReminderEnabled": false,
+                "preClassReminderMinutes": 15,
+                "periodSlots": [],
+                "drawerWidth": 650
+              }
+            }
+            """.data(using: .utf8)!
+
+            let tempDir = try makeTempDir()
+            defer { try? FileManager.default.removeItem(at: tempDir) }
+            let storeURL = tempDir.appendingPathComponent("detached.json")
+            let persistence = PersistenceService(fileURL: storeURL)
+
+            let decodedLegacy = try persistence.decode(data: legacyScheduleJSON)
+            try assertEqual(decodedLegacy.scheduleSettings.drawerFrame, nil)
+            try assertEqual(decodedLegacy.scheduleSettings.periodSlots.count, 12)
+
+            let store = HomeworkStore(persistence: persistence)
+            let detachedFrame = WindowFrameRect(x: 160, y: 220, width: 720, height: 610)
+            store.updateScheduleSettings {
+                $0.drawerFrame = detachedFrame
+                $0.drawerWidth = detachedFrame.width
+            }
+
+            let reloaded = HomeworkStore(persistence: persistence)
+            try assertEqual(reloaded.scheduleSettings.drawerFrame, detachedFrame)
+            try assertEqual(reloaded.scheduleSettings.drawerWidth, 720)
+        }
+
         print("Test Summary: \(passed) passed, \(failed) failed.")
         if failed > 0 {
             exit(1)
