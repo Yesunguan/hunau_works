@@ -13,6 +13,7 @@ private struct EditorDraft: Identifiable {
 
 struct ScheduleDrawerView: View {
     @Bindable var store: HomeworkStore
+    @Bindable var aiCoordinator: AIPlanCoordinator
     let onClose: () -> Void
     let onCreateHomeworkForEntry: (ScheduleEntry) -> Void
 
@@ -21,6 +22,7 @@ struct ScheduleDrawerView: View {
     @State private var didInitializeWeek = false
     @State private var editorDraft: EditorDraft? = nil
     @State private var showSettingsPopover = false
+    @State private var showAIPopover = false
     @State private var importFeedback: String? = nil
 
     private let smallRowHeight: CGFloat = 46
@@ -280,6 +282,31 @@ struct ScheduleDrawerView: View {
                     .help("开学日期、作息时间与课前提醒设置")
                     .popover(isPresented: $showSettingsPopover, arrowEdge: .bottom) {
                         ScheduleSettingsPopoverView(store: store, currentDisplayWeek: $displayWeek)
+                    }
+
+                    if store.shouldShowAIInputBar {
+                        Button {
+                            showAIPopover.toggle()
+                        } label: {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(Color(hex: "#A78BFA"))
+                                .frame(width: 26, height: 26)
+                                .glassEffect(.regular.tint(Color(hex: "#A78BFA").opacity(0.32)).interactive(), in: .circle)
+                        }
+                        .buttonStyle(.plain)
+                        .glassEffectID("scheduleAIBtn", in: drawerNamespace)
+                        .help("用自然语言 AI 添加课程或作业")
+                        .popover(isPresented: $showAIPopover, arrowEdge: .bottom) {
+                            AIPlanBarView(
+                                store: store,
+                                coordinator: aiCoordinator,
+                                focusHint: .scheduleFirst,
+                                autoFocusOnAppear: true
+                            )
+                            .padding(12)
+                            .frame(width: 380)
+                        }
                     }
 
                     Button {

@@ -20,10 +20,13 @@ enum ResponsiveLayoutTier {
 
 struct MainGlassRootView: View {
     @Bindable var store: HomeworkStore
+    @Bindable var aiCoordinator: AIPlanCoordinator
     let actions: AppActions
 
     @Namespace private var glassNamespace
     @State private var showSettingsPopover: Bool = false
+    @State private var settingsActiveTab: SettingsPopoverView.Tab = .appearance
+    @State private var showCompactAIPopover: Bool = false
     @State private var sheetDetailItemId: UUID? = nil
     @State private var showSearchBar: Bool = false
 
@@ -91,6 +94,16 @@ struct MainGlassRootView: View {
                         sheetDetailItemId = nil
                     }
                     .frame(minWidth: 360, idealWidth: 420, minHeight: 460, idealHeight: 540)
+                }
+            }
+            .onChange(of: aiCoordinator.openSettingsAIToken) { _, _ in
+                settingsActiveTab = .ai
+                showSettingsPopover = true
+            }
+            .onChange(of: aiCoordinator.focusRequestToken) { _, _ in
+                if !store.shouldShowAIInputBar {
+                    settingsActiveTab = .ai
+                    showSettingsPopover = true
                 }
             }
         }
@@ -273,7 +286,32 @@ struct MainGlassRootView: View {
                         .glassEffectID("sizeBtn", in: glassNamespace)
                         .help("快速切换尺寸预设与排序方式")
                     } else {
-                        // Compact quick capture shortcut
+                        // Compact quick capture shortcut (+ optional AI popover when API key is configured)
+                        if store.shouldShowAIInputBar {
+                            Button {
+                                showCompactAIPopover.toggle()
+                            } label: {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(Color(hex: "#A78BFA"))
+                                    .frame(width: 26, height: 26)
+                                    .glassEffect(.regular.tint(Color(hex: "#A78BFA").opacity(0.32)).interactive(), in: .circle)
+                            }
+                            .buttonStyle(.plain)
+                            .glassEffectID("compactAIBtn", in: glassNamespace)
+                            .help("AI 智能安排 (DeepSeek)")
+                            .popover(isPresented: $showCompactAIPopover, arrowEdge: .bottom) {
+                                AIPlanBarView(
+                                    store: store,
+                                    coordinator: aiCoordinator,
+                                    focusHint: .balanced,
+                                    autoFocusOnAppear: true
+                                )
+                                .padding(12)
+                                .frame(width: 340)
+                            }
+                        }
+
                         Button {
                             actions.openQuickCapture()
                         } label: {
@@ -298,9 +336,14 @@ struct MainGlassRootView: View {
                     }
                     .buttonStyle(.plain)
                     .glassEffectID("settingsBtn", in: glassNamespace)
-                    .help("外观材质、提醒与科目设置")
+                    .help("外观材质、提醒、DeepSeek AI 与科目设置")
                     .popover(isPresented: $showSettingsPopover, arrowEdge: .bottom) {
-                        SettingsPopoverView(store: store, actions: actions)
+                        SettingsPopoverView(
+                            store: store,
+                            aiCoordinator: aiCoordinator,
+                            actions: actions,
+                            activeTab: $settingsActiveTab
+                        )
                     }
                 }
             }
@@ -515,10 +558,15 @@ struct MainGlassRootView: View {
                 .padding(.horizontal, 14)
 
             if !store.showCompletedArchive {
-                QuickAddBarView(store: store, isCompact: false)
-                    .padding(.horizontal, 14)
-                    .padding(.top, 8)
-                    .padding(.bottom, 13)
+                VStack(spacing: 8) {
+                    if store.shouldShowAIInputBar {
+                        AIPlanBarView(store: store, coordinator: aiCoordinator, focusHint: .balanced)
+                    }
+                    QuickAddBarView(store: store, isCompact: false)
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 8)
+                .padding(.bottom, 13)
             } else {
                 completedArchiveFooter
                     .padding(.horizontal, 14)
@@ -539,10 +587,15 @@ struct MainGlassRootView: View {
                     .padding(.horizontal, 14)
 
                 if !store.showCompletedArchive {
-                    QuickAddBarView(store: store, isCompact: false)
-                        .padding(.horizontal, 14)
-                        .padding(.top, 8)
-                        .padding(.bottom, 13)
+                    VStack(spacing: 8) {
+                        if store.shouldShowAIInputBar {
+                            AIPlanBarView(store: store, coordinator: aiCoordinator, focusHint: .balanced)
+                        }
+                        QuickAddBarView(store: store, isCompact: false)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.top, 8)
+                    .padding(.bottom, 13)
                 } else {
                     completedArchiveFooter
                         .padding(.horizontal, 14)

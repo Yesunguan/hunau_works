@@ -46,6 +46,12 @@
 - **全键盘秒记 & 本地持久化备份**
   - 任意应用下按下 `⌥ + Shift + H`（无需辅助功能权限）呼出悬浮快记条，回车即存。
   - 数据本地保存于 `~/Library/Application Support/hunau_works/store.json`，支持设置内 JSON 导入导出备份与用户级 `LaunchAgent` 开机自启。
+- **DeepSeek AI 智能安排与课表调度**
+  - 在设置 →「DeepSeek AI」填入并验证 API Key（安全存于 macOS 钥匙串）后，主面板底部会自动解锁「✨ 告诉 AI 你的安排」输入框（迷你模式与课表窗口也会提供快捷入口）。
+  - 支持用自然语言一次性录入多项作业（含科目匹配、截止时间、优先级、子任务拆分）与每周周期性课程安排（自动映射到农大 6 大节作息、单双周与起止周）。
+  - 本地自动校验逾期、重复待办、课程时间冲突与新科目创建：无任何 ⚠ 提醒时直接写入并支持一键「撤销」；存在 ⚠ 时弹出独立液态玻璃预览面板逐条修改确认。
+  - 默认采用 `deepseek-flash` 并关闭深度思考（可在设置中按需开启深度思考或切换 `deepseek-v4-pro`），单次解析成本约 1 分钱。
+
 - **可拆卸独立液态玻璃课表窗口**
   - 平时关闭保持主面板极简，点击顶栏「课表」按钮或菜单栏即可随时打开/关闭独立液态玻璃课表窗口；支持任意位置拖拽与自由缩放，自动记忆独立窗口坐标与尺寸，不随主窗口移动或隐藏而联动。
   - 预置湖南农业大学作息时间（6 大节联排 / 12 小节，支持大课/小课视图一键切换，默认大课模式与周一–周日 7 天显示），支持开学周次自动计算、单双周识别与「隐藏 / 半透明显示」非本周课程。
@@ -80,13 +86,13 @@ arch -arm64 swift run HunauWorksTestRunner
 hunau_works/
 ├── Package.swift                              # SwiftPM 工程定义（macOS 26+）
 ├── Sources/
-│   ├── HunauWorksCore/                        # 数据模型、紧迫度计算、课表与 .ics 解析、持久化、提醒排期
+│   ├── HunauWorksCore/                        # 数据模型、紧迫度、课表与 .ics、DeepSeek AI 解析/校验、持久化
 │   └── HunauWorksApp/
 │       ├── Resources/                         # 校徽图标资源 AppBadge.png
 │       ├── HunauWorksAppMain.swift            # 应用入口与协调器
-│       ├── Services/                          # 系统通知、Carbon 全局快捷键、开机自启
-│       ├── Window/                            # NSGlassEffectView 桌面窗口、独立课表窗口、快记面板、菜单栏
-│       └── Views/                             # 三段式 SwiftUI 液态玻璃界面、课表视图与设置面板
+│       ├── Services/                          # 系统通知、全局快捷键、开机自启、钥匙串与 AI 协调器
+│       ├── Window/                            # 桌面窗口、独立课表窗口、AI 预览窗口、快记面板、菜单栏
+│       └── Views/                             # 三段式液态玻璃界面、AI 输入条、课表视图与设置面板
 ├── Tests/HunauWorksCoreTests/                 # 原生自动化测试执行器
 ├── scripts/
 │   ├── generate_icon.swift                    # 圆形校徽 AppIcon.icns 生成器

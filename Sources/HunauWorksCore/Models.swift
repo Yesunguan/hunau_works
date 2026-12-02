@@ -318,6 +318,56 @@ public struct WindowFrameRect: Codable, Equatable, Sendable {
     }
 }
 
+public enum DeepSeekModelOption: String, Codable, CaseIterable, Sendable {
+    case flash = "deepseek-flash"
+    case pro = "deepseek-v4-pro"
+
+    public var label: String {
+        switch self {
+        case .flash: return "deepseek-flash（快·约1分钱/次）"
+        case .pro: return "deepseek-v4-pro（强·高精度）"
+        }
+    }
+
+    public var shortLabel: String {
+        rawValue
+    }
+}
+
+public struct AIAssistantSettings: Codable, Equatable, Sendable {
+    public var enabled: Bool
+    public var model: DeepSeekModelOption
+    public var enableThinking: Bool
+    public var autoApplyWhenNoWarnings: Bool
+
+    public init(
+        enabled: Bool = true,
+        model: DeepSeekModelOption = .flash,
+        enableThinking: Bool = false,
+        autoApplyWhenNoWarnings: Bool = true
+    ) {
+        self.enabled = enabled
+        self.model = model
+        self.enableThinking = enableThinking
+        self.autoApplyWhenNoWarnings = autoApplyWhenNoWarnings
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case enabled
+        case model
+        case enableThinking
+        case autoApplyWhenNoWarnings
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        self.model = try container.decodeIfPresent(DeepSeekModelOption.self, forKey: .model) ?? .flash
+        self.enableThinking = try container.decodeIfPresent(Bool.self, forKey: .enableThinking) ?? false
+        self.autoApplyWhenNoWarnings = try container.decodeIfPresent(Bool.self, forKey: .autoApplyWhenNoWarnings) ?? true
+    }
+}
+
 public struct AppSettings: Codable, Equatable, Sendable {
     public var windowFrame: WindowFrameRect?
     public var pinMode: WindowPinMode
@@ -331,6 +381,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var launchAtLoginEnabled: Bool
     public var sortOrder: HomeworkSortOrder
     public var cornerRadius: Double
+    public var aiAssistant: AIAssistantSettings
 
     public static let availableReminderOptions: [(minutes: Int, label: String)] = [
         (30, "提前 30 分钟"),
@@ -352,7 +403,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         globalHotKeyEnabled: Bool = true,
         launchAtLoginEnabled: Bool = false,
         sortOrder: HomeworkSortOrder = .dueDate,
-        cornerRadius: Double = 26
+        cornerRadius: Double = 26,
+        aiAssistant: AIAssistantSettings = AIAssistantSettings()
     ) {
         self.windowFrame = windowFrame
         self.pinMode = pinMode
@@ -366,6 +418,40 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.launchAtLoginEnabled = launchAtLoginEnabled
         self.sortOrder = sortOrder
         self.cornerRadius = cornerRadius
+        self.aiAssistant = aiAssistant
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case windowFrame
+        case pinMode
+        case glassStyle
+        case tintPreset
+        case appearanceMode
+        case notificationsEnabled
+        case notificationsMuted
+        case defaultReminderMinutes
+        case globalHotKeyEnabled
+        case launchAtLoginEnabled
+        case sortOrder
+        case cornerRadius
+        case aiAssistant
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.windowFrame = try container.decodeIfPresent(WindowFrameRect.self, forKey: .windowFrame)
+        self.pinMode = try container.decodeIfPresent(WindowPinMode.self, forKey: .pinMode) ?? .desktopSticker
+        self.glassStyle = try container.decodeIfPresent(GlassStylePreference.self, forKey: .glassStyle) ?? .clear
+        self.tintPreset = try container.decodeIfPresent(GlassTintPreset.self, forKey: .tintPreset) ?? .none
+        self.appearanceMode = try container.decodeIfPresent(AppearanceMode.self, forKey: .appearanceMode) ?? .system
+        self.notificationsEnabled = try container.decodeIfPresent(Bool.self, forKey: .notificationsEnabled) ?? true
+        self.notificationsMuted = try container.decodeIfPresent(Bool.self, forKey: .notificationsMuted) ?? false
+        self.defaultReminderMinutes = try container.decodeIfPresent([Int].self, forKey: .defaultReminderMinutes) ?? [1440, 120]
+        self.globalHotKeyEnabled = try container.decodeIfPresent(Bool.self, forKey: .globalHotKeyEnabled) ?? true
+        self.launchAtLoginEnabled = try container.decodeIfPresent(Bool.self, forKey: .launchAtLoginEnabled) ?? false
+        self.sortOrder = try container.decodeIfPresent(HomeworkSortOrder.self, forKey: .sortOrder) ?? .dueDate
+        self.cornerRadius = try container.decodeIfPresent(Double.self, forKey: .cornerRadius) ?? 26
+        self.aiAssistant = try container.decodeIfPresent(AIAssistantSettings.self, forKey: .aiAssistant) ?? AIAssistantSettings()
     }
 }
 

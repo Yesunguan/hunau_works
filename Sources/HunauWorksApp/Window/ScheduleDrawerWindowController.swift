@@ -40,6 +40,7 @@ final class ScheduleDrawerWindowController: NSObject, NSWindowDelegate {
 
     init(
         store: HomeworkStore,
+        aiCoordinator: AIPlanCoordinator,
         onCreateHomeworkForEntry: @escaping @MainActor (ScheduleEntry) -> Void
     ) {
         self.store = store
@@ -56,6 +57,7 @@ final class ScheduleDrawerWindowController: NSObject, NSWindowDelegate {
 
         let drawerView = ScheduleDrawerView(
             store: store,
+            aiCoordinator: aiCoordinator,
             onClose: { [weak self] in
                 self?.close(animated: true)
             },

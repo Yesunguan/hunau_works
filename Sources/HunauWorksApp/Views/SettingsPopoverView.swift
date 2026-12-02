@@ -5,18 +5,25 @@ import UniformTypeIdentifiers
 
 struct SettingsPopoverView: View {
     @Bindable var store: HomeworkStore
+    @Bindable var aiCoordinator: AIPlanCoordinator
     let actions: AppActions
+    @Binding var activeTab: Tab
 
     enum Tab: String, CaseIterable {
         case appearance = "外观"
         case reminders = "提醒"
-        case manage = "科目与备份"
+        case ai = "DeepSeek AI"
+        case manage = "科目备份"
     }
 
-    @State private var activeTab: Tab = .appearance
     @State private var feedbackMessage: String? = nil
+    @State private var feedbackIsError: Bool = false
     @State private var newCourseName: String = ""
     @State private var newCourseHex: String = Course.paletteHexes[0]
+
+    @State private var apiKeyInput: String = ""
+    @State private var revealAPIKey: Bool = false
+    @State private var isTestingAPI: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -30,7 +37,7 @@ struct SettingsPopoverView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 210)
+                .frame(width: 266)
             }
 
             Divider().opacity(0.25)
@@ -41,6 +48,8 @@ struct SettingsPopoverView: View {
                     appearanceTab
                 case .reminders:
                     remindersTab
+                case .ai:
+                    aiTab
                 case .manage:
                     manageTab
                 }
@@ -48,20 +57,21 @@ struct SettingsPopoverView: View {
             .scrollIndicators(.never)
 
             if let feedbackMessage {
+                let tint = feedbackIsError ? Color(hex: "#FF5E6C") : Color(hex: "#34D399")
                 Text(feedbackMessage)
                     .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(Color(hex: "#34D399"))
+                    .foregroundStyle(tint)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color(hex: "#34D399").opacity(0.12))
+                            .fill(tint.opacity(0.12))
                     )
             }
         }
         .padding(14)
-        .frame(width: 365, height: 430)
+        .frame(width: 405, height: 455)
     }
 
     // MARK: - Appearance Tab
@@ -213,6 +223,7 @@ struct SettingsPopoverView: View {
                     Spacer()
                     Button("发送测试通知") {
                         actions.sendTestNotification { msg in
+                            feedbackIsError = false
                             feedbackMessage = msg
                         }
                     }
@@ -275,6 +286,152 @@ struct SettingsPopoverView: View {
         }
     }
 
+    // MARK: - DeepSeek AI Tab
+
+    private var aiTab: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            sectionBlock("DeepSeek API Key（钥匙串安全存储）") {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(store.hasConfiguredAIKey ? Color(hex: "#34D399") : Color(hex: "#FF9438"))
+                        .frame(width: 7.5, height: 7.5)
+                    Text(store.hasConfiguredAIKey ? "已保存在 macOS 钥匙串，AI 输入框已激活" : "未配置（填入有效 Key 后，主界面将显示 AI 输入框）")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(store.hasConfiguredAIKey ? Color(hex: "#34D399") : Color(hex: "#FF9438"))
+                }
+
+                HStack(spacing: 6) {
+                    Group {
+                        if revealAPIKey {
+                            TextField(
+                                store.hasConfiguredAIKey ? "输入新 Key 以覆盖原有配置..." : "粘贴 DeepSeek API Key (sk-...)",
+                                text: $apiKeyInput
+                            )
+                        } else {
+                            SecureField(
+                                store.hasConfiguredAIKey ? "••••••••••••（输入新 Key 可覆盖）" : "粘贴 DeepSeek API Key (sk-...)",
+                                text: $apiKeyInput
+                            )
+                        }
+                    }
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12, design: .monospaced))
+
+                    Button {
+                        revealAPIKey.toggle()
+                    } label: {
+                        Image(systemName: revealAPIKey ? "eye.slash" : "eye")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help(revealAPIKey ? "隐藏 API Key" : "显示输入内容")
+                }
+
+                HStack(spacing: 8) {
+                    Button {
+                        let candidate = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                        isTestingAPI = true
+                        Task { @MainActor in
+                            let result: (success: Bool, message: String)
+                            if candidate.isEmpty && store.hasConfiguredAIKey {
+                                result = await aiCoordinator.testSavedAPIKey()
+                            } else {
+                                result = await aiCoordinator.saveAndTestAPIKey(candidate)
+                                if result.success {
+                                    apiKeyInput = ""
+                                }
+                            }
+                            isTestingAPI = false
+                            feedbackIsError = !result.success
+                            feedbackMessage = result.message
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            if isTestingAPI {
+                                ProgressView().controlSize(.mini)
+                            }
+                            Text(apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && store.hasConfiguredAIKey ? "测试已保存 Key" : "保存并测试")
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(isTestingAPI || (apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !store.hasConfiguredAIKey))
+
+                    if store.hasConfiguredAIKey {
+                        Button("删除 Key", role: .destructive) {
+                            let res = aiCoordinator.deleteAPIKey()
+                            apiKeyInput = ""
+                            feedbackIsError = !res.success
+                            feedbackMessage = res.message
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+
+                    Spacer()
+                }
+            }
+
+            sectionBlock("模型与解析行为") {
+                HStack {
+                    Text("DeepSeek 模型")
+                        .font(.system(size: 12))
+                    Spacer()
+                    Picker(
+                        "",
+                        selection: Binding(
+                            get: { store.settings.aiAssistant.model },
+                            set: { m in store.updateSettings { $0.aiAssistant.model = m } }
+                        )
+                    ) {
+                        ForEach(DeepSeekModelOption.allCases, id: \.self) { m in
+                            Text(m.label).tag(m)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 215)
+                }
+
+                Toggle(
+                    "启用主面板与课表 AI 输入框",
+                    isOn: Binding(
+                        get: { store.settings.aiAssistant.enabled },
+                        set: { val in store.updateSettings { $0.aiAssistant.enabled = val } }
+                    )
+                )
+                .font(.system(size: 12.5))
+
+                Toggle(
+                    "无 ⚠ 提醒时直接添加到作业 / 课表（跳过预览窗）",
+                    isOn: Binding(
+                        get: { store.settings.aiAssistant.autoApplyWhenNoWarnings },
+                        set: { val in store.updateSettings { $0.aiAssistant.autoApplyWhenNoWarnings = val } }
+                    )
+                )
+                .font(.system(size: 12.5))
+
+                Toggle(
+                    "默认开启深度思考（更稳但需 5–15 秒）",
+                    isOn: Binding(
+                        get: { store.settings.aiAssistant.enableThinking },
+                        set: { val in store.updateSettings { $0.aiAssistant.enableThinking = val } }
+                    )
+                )
+                .font(.system(size: 12.5))
+            }
+
+            sectionBlock("隐私与成本提示") {
+                Text("• 点击发送后，你输入的文本与当前科目名称、课表大节时间会提交至 DeepSeek 官方接口（api.deepseek.com）解析；若存在逾期、重复或时间冲突等 ⚠ 提醒，会弹出确认面板。")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                Text("• API Key 仅存储在 macOS 系统钥匙串中，绝不写入 store.json 或 JSON 备份。默认 deepseek-flash 单次解析成本约 1 分钱人民币。")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
     // MARK: - Manage Tab
 
     private var manageTab: some View {
@@ -314,6 +471,7 @@ struct SettingsPopoverView: View {
                         guard !name.isEmpty else { return }
                         store.addCourse(name: name, colorHex: newCourseHex)
                         newCourseName = ""
+                        feedbackIsError = false
                         feedbackMessage = "已添加科目「\(name)」"
                     }
                     .buttonStyle(.borderedProminent)
@@ -352,6 +510,7 @@ struct SettingsPopoverView: View {
                     if store.hasSampleItems {
                         Button("清空示例作业") {
                             store.clearSampleItems()
+                            feedbackIsError = false
                             feedbackMessage = "已清空示例作业"
                         }
                         .buttonStyle(.bordered)
@@ -359,6 +518,7 @@ struct SettingsPopoverView: View {
                     if store.completedCount > 0 {
                         Button("清空已完成归档", role: .destructive) {
                             store.clearCompletedItems()
+                            feedbackIsError = false
                             feedbackMessage = "已清空已完成归档"
                         }
                         .buttonStyle(.bordered)
@@ -400,8 +560,10 @@ struct SettingsPopoverView: View {
         if panel.runModal() == .OK, let url = panel.url {
             do {
                 try store.exportBackup(to: url)
+                feedbackIsError = false
                 feedbackMessage = "备份已导出至 \(url.lastPathComponent)"
             } catch {
+                feedbackIsError = true
                 feedbackMessage = "导出失败：\(error.localizedDescription)"
             }
         }
@@ -416,8 +578,10 @@ struct SettingsPopoverView: View {
         if panel.runModal() == .OK, let url = panel.url {
             do {
                 try store.importBackup(from: url)
+                feedbackIsError = false
                 feedbackMessage = "已成功从 \(url.lastPathComponent) 恢复数据"
             } catch {
+                feedbackIsError = true
                 feedbackMessage = "导入失败：\(error.localizedDescription)"
             }
         }

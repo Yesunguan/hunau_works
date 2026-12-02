@@ -20,6 +20,11 @@ public final class HomeworkStore {
     public var quickCaptureToken: Int = 0
     public var quickCapturePrefillCourseId: UUID? = nil
     public var quickCapturePrefillTitle: String = ""
+    public var hasConfiguredAIKey: Bool = false
+
+    public var shouldShowAIInputBar: Bool {
+        hasConfiguredAIKey && settings.aiAssistant.enabled
+    }
 
     public let persistence: PersistenceService
     public var onDataChanged: (@MainActor () -> Void)?
@@ -371,6 +376,121 @@ public final class HomeworkStore {
         }
         persistAndNotify()
         return created
+    }
+
+    // MARK: - AI Plan Batch Apply & Undo
+
+    @discardableResult
+    public func applyAIPlanDraft(_ draft: AIPlanDraft, now: Date = Date()) -> AIPlanApplyReceipt {
+        var addedHomeworkIds: [UUID] = []
+        var addedScheduleIds: [UUID] = []
+        var addedCourseIds: [UUID] = []
+        var homeworkTitles: [String] = []
+        var scheduleNames: [String] = []
+
+        for hw in draft.homework where hw.isSelected {
+            let trimmedTitle = hw.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedTitle.isEmpty else { continue }
+
+            let resolvedCourseId: UUID?
+            switch hw.courseResolution {
+            case let .matchedExact(id, _), let .fuzzySuggested(id, _, _):
+                resolvedCourseId = course(for: id) != nil ? id : nil
+            case let .createNew(name, colorHex):
+                let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                if cleanName.isEmpty {
+                    resolvedCourseId = nil
+                } else if let existing = courses.first(where: { $0.name.caseInsensitiveCompare(cleanName) == .orderedSame }) {
+                    resolvedCourseId = existing.id
+                } else {
+                    let newCourse = Course(name: cleanName, colorHex: colorHex, iconName: "book.closed.fill")
+                    courses.append(newCourse)
+                    addedCourseIds.append(newCourse.id)
+                    resolvedCourseId = newCourse.id
+                }
+            case .unassigned:
+                resolvedCourseId = nil
+            }
+
+            let subtasks = hw.subtasks
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .map { Subtask(title: $0) }
+
+            let item = HomeworkItem(
+                title: trimmedTitle,
+                courseId: resolvedCourseId,
+                dueDate: hw.dueDate,
+                priority: hw.priority,
+                notes: hw.notes.trimmingCharacters(in: .whitespacesAndNewlines),
+                subtasks: subtasks,
+                isCompleted: false,
+                createdAt: now,
+                isSample: false
+            )
+            items.append(item)
+            addedHomeworkIds.append(item.id)
+            homeworkTitles.append(item.title)
+            selectedItemId = item.id
+        }
+
+        if !addedHomeworkIds.isEmpty {
+            showCompletedArchive = false
+        }
+
+        for sc in draft.schedule where sc.isSelected {
+            let cleanName = sc.courseName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanName.isEmpty else { continue }
+
+            let linkedId = sc.linkedCourseId
+                ?? courses.first(where: { $0.name.caseInsensitiveCompare(cleanName) == .orderedSame })?.id
+
+            var entry = sc.toScheduleEntry()
+            entry.courseName = cleanName
+            entry.courseId = linkedId
+            scheduleEntries.append(entry)
+            addedScheduleIds.append(entry.id)
+            scheduleNames.append(entry.courseName)
+        }
+
+        if !addedHomeworkIds.isEmpty || !addedScheduleIds.isEmpty || !addedCourseIds.isEmpty {
+            persistAndNotify()
+        }
+
+        return AIPlanApplyReceipt(
+            originalInput: draft.originalInput,
+            addedHomeworkIds: addedHomeworkIds,
+            addedScheduleIds: addedScheduleIds,
+            addedCourseIds: addedCourseIds,
+            homeworkTitles: homeworkTitles,
+            scheduleNames: scheduleNames
+        )
+    }
+
+    public func undoAIPlanApply(_ receipt: AIPlanApplyReceipt) {
+        let hwSet = Set(receipt.addedHomeworkIds)
+        let scSet = Set(receipt.addedScheduleIds)
+        let courseSet = Set(receipt.addedCourseIds)
+
+        items.removeAll { hwSet.contains($0.id) }
+        scheduleEntries.removeAll { scSet.contains($0.id) }
+
+        for courseId in courseSet {
+            // Only remove newly created course if user hasn't manually attached other items to it
+            let stillReferenced = items.contains { $0.courseId == courseId }
+                || scheduleEntries.contains { $0.courseId == courseId }
+            if !stillReferenced {
+                courses.removeAll { $0.id == courseId }
+                if selectedCourseId == courseId {
+                    selectedCourseId = nil
+                }
+            }
+        }
+
+        if let selectedItemId, !items.contains(where: { $0.id == selectedItemId }) {
+            self.selectedItemId = filteredActiveItems().first?.id
+        }
+        persistAndNotify()
     }
 
     // MARK: - Settings & Backup

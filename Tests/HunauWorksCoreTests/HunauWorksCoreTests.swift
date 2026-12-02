@@ -33,19 +33,35 @@ func makeTempDir() throws -> URL {
 }
 
 @MainActor
+final class TestCounter {
+    var passed = 0
+    var failed = 0
+}
+
+@MainActor
 @main
 enum HunauWorksTestRunner {
-    static func main() {
-        var passed = 0
-        var failed = 0
+    static func main() async {
+        let counter = TestCounter()
 
         func run(_ name: String, _ body: () throws -> Void) {
             do {
                 try body()
-                passed += 1
+                counter.passed += 1
                 print("  [PASS] \(name)")
             } catch {
-                failed += 1
+                counter.failed += 1
+                print("  [FAIL] \(name) -> \(error)")
+            }
+        }
+
+        func runAsync(_ name: String, _ body: () async throws -> Void) async {
+            do {
+                try await body()
+                counter.passed += 1
+                print("  [PASS] \(name)")
+            } catch {
+                counter.failed += 1
                 print("  [FAIL] \(name) -> \(error)")
             }
         }
@@ -615,8 +631,322 @@ enum HunauWorksTestRunner {
             try assertEqual(reloaded.scheduleSettings.showWeekend, false)
         }
 
-        print("Test Summary: \(passed) passed, \(failed) failed.")
-        if failed > 0 {
+        run("AI 提示词日期表生成与无警告直通 vs ⚠ 冲突/重复/模糊科目校验") {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = try unwrap(TimeZone(secondsFromGMT: 8 * 3600))
+            let week1Monday = try unwrap(calendar.date(from: DateComponents(year: 2026, month: 9, day: 7, hour: 0, minute: 0)))
+            let now = try unwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 2, hour: 12, minute: 0))) // Week 13 Wed
+            let scheduleSettings = ScheduleSettings(semesterStartDate: week1Monday, totalWeeks: 20)
+            let courses = Course.defaultCourses() // includes 数学, 计算机, 英语, 专业课, 实验实践, 通识选修
+
+            let prompts = AIPlanPromptBuilder.build(
+                userInput: "下周三交高数作业，每周六第2大节上创新创业实践",
+                focusHint: .balanced,
+                courses: courses,
+                existingItems: [],
+                existingSchedule: [],
+                scheduleSettings: scheduleSettings,
+                now: now,
+                calendar: calendar
+            )
+            try assertTrue(prompts.systemPrompt.contains("json"), "prompt must include 'json' for DeepSeek JSON Output")
+            try assertTrue(prompts.systemPrompt.contains("2026-12-02 (今天, 周三, 第13周)"), "prompt must include today lookup row")
+            try assertTrue(prompts.systemPrompt.contains("2026-12-09 (周三, 第14周)"), "prompt must include next Wednesday lookup row")
+            try assertTrue(prompts.systemPrompt.contains("10:05–11:45"), "prompt must embed calibrated HUNAU bell schedule")
+
+            // Clean response with exact course match -> zero warnings (qualifies for auto-apply)
+            let cleanJSON = """
+            ```json
+            {
+              "homework": [
+                {
+                  "title": "高数第七章习题",
+                  "course": "数学",
+                  "due": "2026-12-09T23:59",
+                  "priority": "high",
+                  "subtasks": ["完成 1–10 题", "导出 PDF"],
+                  "notes": ""
+                }
+              ],
+              "schedule": [
+                {
+                  "course": "创新创业实践",
+                  "weekday": 6,
+                  "bigPeriodStart": 2,
+                  "bigPeriodEnd": 2,
+                  "location": "创新楼 108",
+                  "teacher": "周老师",
+                  "startWeek": 1,
+                  "endWeek": 16,
+                  "parity": "all",
+                  "notes": ""
+                }
+              ],
+              "clarifications": ["未写具体时间，默认 23:59 截止"]
+            }
+            ```
+            """
+
+            let cleanDraft = try AIPlanValidator.validate(
+                rawJSON: cleanJSON,
+                originalInput: "测试输入",
+                courses: courses,
+                existingItems: [],
+                existingSchedule: [],
+                scheduleSettings: scheduleSettings,
+                now: now,
+                calendar: calendar
+            )
+            try assertTrue(!cleanDraft.hasAnyWarning, "clean draft should have zero warnings for auto-apply")
+            try assertEqual(cleanDraft.homework.count, 1)
+            try assertEqual(cleanDraft.schedule.count, 1)
+            try assertEqual(cleanDraft.schedule[0].startPeriod, 3)
+            try assertEqual(cleanDraft.schedule[0].endPeriod, 4)
+
+            // Warning checks: past due, fuzzy course, duplicate homework, schedule conflict vs odd/even non-conflict
+            let existingHW = HomeworkItem(
+                title: "英语作文",
+                courseId: courses[2].id,
+                dueDate: try unwrap(AIPlanValidator.parseLocalDate("2026-12-05T23:59", calendar: calendar))
+            )
+            let existingOddClass = ScheduleEntry(
+                courseName: "嵌入式实验",
+                weekday: .thursday,
+                startPeriod: 3,
+                endPeriod: 4,
+                startWeek: 1,
+                endWeek: 16,
+                weekParity: .odd
+            )
+
+            let mixedJSON = """
+            {
+              "homework": [
+                {
+                  "title": "英语作文",
+                  "course": "大学英语",
+                  "due": "2026-12-05T18:00",
+                  "priority": "medium",
+                  "subtasks": []
+                },
+                {
+                  "title": "物理预习报告",
+                  "course": "大学物理",
+                  "due": "2026-11-30T23:59",
+                  "priority": "low"
+                }
+              ],
+              "schedule": [
+                {
+                  "course": "形势与政策",
+                  "weekday": 4,
+                  "bigPeriodStart": 2,
+                  "bigPeriodEnd": 2,
+                  "startWeek": 1,
+                  "endWeek": 16,
+                  "parity": "even"
+                },
+                {
+                  "course": "数字逻辑",
+                  "weekday": 4,
+                  "bigPeriodStart": 2,
+                  "bigPeriodEnd": 2,
+                  "startWeek": 1,
+                  "endWeek": 16,
+                  "parity": "odd"
+                }
+              ],
+              "clarifications": []
+            }
+            """
+
+            let mixedDraft = try AIPlanValidator.validate(
+                rawJSON: mixedJSON,
+                originalInput: "冲突测试",
+                courses: courses,
+                existingItems: [existingHW],
+                existingSchedule: [existingOddClass],
+                scheduleSettings: scheduleSettings,
+                now: now,
+                calendar: calendar
+            )
+            try assertTrue(mixedDraft.hasAnyWarning, "mixed draft must flag warnings")
+            // Homework 0: fuzzy match + duplicate same-day -> unchecked by default
+            try assertEqual(mixedDraft.homework[0].isSelected, false)
+            try assertEqual(mixedDraft.homework[0].warnings.count, 2)
+            // Homework 1: new course + past due -> selected but warned
+            try assertEqual(mixedDraft.homework[1].isSelected, true)
+            try assertEqual(mixedDraft.homework[1].warnings.count, 2)
+            // Schedule 0: even week vs existing odd week -> NO conflict
+            try assertEqual(mixedDraft.schedule[0].isSelected, true)
+            try assertEqual(mixedDraft.schedule[0].warnings.count, 0)
+            // Schedule 1: odd week vs existing odd week -> conflict warning & unchecked
+            try assertEqual(mixedDraft.schedule[1].isSelected, false)
+            try assertEqual(mixedDraft.schedule[1].warnings.count, 1)
+        }
+
+        await runAsync("DeepSeekClient 请求构造、空内容自动重试与错误状态码映射") {
+            actor MockTransport: HTTPTransport {
+                var recordedRequests: [URLRequest] = []
+                var responses: [(Int, String)]
+
+                init(responses: [(Int, String)]) {
+                    self.responses = responses
+                }
+
+                func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+                    recordedRequests.append(request)
+                    let next = responses.isEmpty ? (500, "{}") : responses.removeFirst()
+
+                    let data = next.1.data(using: .utf8) ?? Data()
+                    let http = HTTPURLResponse(
+                        url: request.url!,
+                        statusCode: next.0,
+                        httpVersion: "HTTP/1.1",
+                        headerFields: nil
+                    )!
+                    return (data, http)
+                }
+
+                func requests() -> [URLRequest] {
+                    recordedRequests
+                }
+            }
+
+            // 1. Blank whitespace content on attempt 0 triggers 1 automatic retry per DeepSeek JSON docs
+            let validPayload = #"{"choices":[{"message":{"content":"{\"homework\":[{\"title\":\"AI测试作业\",\"course\":\"数学\",\"due\":\"2026-12-10T23:59\",\"priority\":\"high\",\"subtasks\":[\"步骤1\"]}],\"schedule\":[],\"clarifications\":[]}"}}]}"#
+            let blankPayload = #"{"choices":[{"message":{"content":"    \n   "}}]}"#
+            let mockRetry = MockTransport(responses: [(200, blankPayload), (200, validPayload)])
+            let client = DeepSeekClient(transport: mockRetry)
+
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = try unwrap(TimeZone(secondsFromGMT: 8 * 3600))
+            let now = try unwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 2, hour: 12, minute: 0)))
+
+            let draft = try await client.parsePlan(
+                apiKey: "sk-mock-secret",
+                userInput: "明天交数学测试作业",
+                model: .flash,
+                enableThinking: false,
+                courses: Course.defaultCourses(),
+                existingItems: [],
+                existingSchedule: [],
+                scheduleSettings: ScheduleSettings(),
+                now: now,
+                calendar: calendar
+            )
+            let sentRequests = await mockRetry.requests()
+            try assertEqual(sentRequests.count, 2)
+            try assertEqual(draft.homework.first?.title, "AI测试作业")
+
+            let req = try unwrap(sentRequests.first)
+            try assertEqual(req.value(forHTTPHeaderField: "Authorization"), "Bearer sk-mock-secret")
+            let bodyObj = try unwrap(JSONSerialization.jsonObject(with: try unwrap(req.httpBody)) as? [String: Any])
+            try assertEqual(bodyObj["model"] as? String, "deepseek-flash")
+            try assertEqual((bodyObj["thinking"] as? [String: Any])?["type"] as? String, "disabled")
+            try assertEqual((bodyObj["response_format"] as? [String: Any])?["type"] as? String, "json_object")
+
+            // 2. HTTP 401 -> invalidAPIKey
+            let mock401 = MockTransport(responses: [(401, #"{"error":{"message":"Authentication Fails"}}"#)])
+            let client401 = DeepSeekClient(transport: mock401)
+            do {
+                _ = try await client401.testConnection(apiKey: "sk-bad", model: .flash)
+                throw TestFailure(message: "Expected DeepSeekError.invalidAPIKey")
+            } catch let err as DeepSeekError {
+                try assertEqual(err, .invalidAPIKey)
+            }
+        }
+
+        run("AI 计划批量部署、一键撤销与旧版 AppSettings 无 aiAssistant 兼容解码") {
+            let tempDir = try makeTempDir()
+            defer { try? FileManager.default.removeItem(at: tempDir) }
+            let storeURL = tempDir.appendingPathComponent("ai_apply.json")
+            let persistence = PersistenceService(fileURL: storeURL)
+
+            // Verify legacy AppSettings JSON without aiAssistant key still decodes cleanly
+            let legacyJSON = """
+            {
+              "schemaVersion": 2,
+              "courses": [{"id": "B6DD47D1-9A4C-4D9D-A624-26B927ED06D3", "name": "数学", "colorHex": "#4DA3FF", "iconName": "function"}],
+              "items": [],
+              "settings": {
+                "pinMode": "floating",
+                "glassStyle": "regular",
+                "tintPreset": "glacier",
+                "appearanceMode": "dark",
+                "notificationsEnabled": true,
+                "notificationsMuted": false,
+                "defaultReminderMinutes": [1440, 120],
+                "globalHotKeyEnabled": true,
+                "launchAtLoginEnabled": false,
+                "sortOrder": "priority",
+                "cornerRadius": 24
+              }
+            }
+            """.data(using: .utf8)!
+
+            let decoded = try persistence.decode(data: legacyJSON)
+            try assertEqual(decoded.settings.pinMode, .floating)
+            try assertEqual(decoded.settings.tintPreset, .glacier)
+            try assertEqual(decoded.settings.aiAssistant.enabled, true)
+            try assertEqual(decoded.settings.aiAssistant.model, .flash)
+            try assertEqual(decoded.settings.aiAssistant.enableThinking, false)
+            try assertEqual(decoded.settings.aiAssistant.autoApplyWhenNoWarnings, true)
+
+            let store = HomeworkStore(persistence: persistence)
+            store.clearSampleItems()
+            let initialCourseCount = store.courses.count
+
+            let draft = AIPlanDraft(
+                originalInput: "添加物理实验与周末创业课",
+                homework: [
+                    AIHomeworkDraft(
+                        isSelected: true,
+                        title: "物理实验报告",
+                        courseResolution: .createNew(name: "大学物理", colorHex: "#F472B6"),
+                        dueDate: Date().addingTimeInterval(48 * 3600),
+                        priority: .high,
+                        subtasks: ["整理实验数据", "绘制作图曲线"]
+                    ),
+                    AIHomeworkDraft(
+                        isSelected: false,
+                        title: "未选中的干扰任务",
+                        courseResolution: .unassigned,
+                        dueDate: Date().addingTimeInterval(72 * 3600)
+                    )
+                ],
+                schedule: [
+                    AIScheduleDraft(
+                        isSelected: true,
+                        courseName: "创新创业实践",
+                        weekday: .saturday,
+                        startPeriod: 3,
+                        endPeriod: 4,
+                        location: "创新楼 108",
+                        startWeek: 1,
+                        endWeek: 16
+                    )
+                ]
+            )
+
+            let receipt = store.applyAIPlanDraft(draft)
+            try assertEqual(receipt.addedHomeworkIds.count, 1)
+            try assertEqual(receipt.addedScheduleIds.count, 1)
+            try assertEqual(receipt.addedCourseIds.count, 1)
+            try assertEqual(store.items.count, 1)
+            try assertEqual(store.items.first?.subtasks.count, 2)
+            try assertEqual(store.scheduleEntries.count, 1)
+            try assertEqual(store.courses.count, initialCourseCount + 1)
+
+            // Undo removes newly added items, schedule entries, and orphan new course
+            store.undoAIPlanApply(receipt)
+            try assertEqual(store.items.count, 0)
+            try assertEqual(store.scheduleEntries.count, 0)
+            try assertEqual(store.courses.count, initialCourseCount)
+        }
+
+        print("Test Summary: \(counter.passed) passed, \(counter.failed) failed.")
+        if counter.failed > 0 {
             exit(1)
         }
     }

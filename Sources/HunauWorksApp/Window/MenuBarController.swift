@@ -9,6 +9,7 @@ final class MenuBarController: NSObject {
     var onToggleMainWindow: (@MainActor () -> Void)?
     var onToggleScheduleDrawer: (@MainActor () -> Void)?
     var onOpenQuickCapture: (@MainActor () -> Void)?
+    var onOpenAIPlanner: (@MainActor () -> Void)?
     var onTogglePinMode: (@MainActor () -> Void)?
     var onApplySizePreset: (@MainActor (WindowSizePreset) -> Void)?
     var onToggleMute: (@MainActor () -> Void)?
@@ -81,6 +82,16 @@ final class MenuBarController: NSObject {
         quickItem.target = self
         menu.addItem(quickItem)
 
+        if store.shouldShowAIInputBar {
+            let aiItem = NSMenuItem(
+                title: "AI 智能安排…",
+                action: #selector(handleOpenAIPlanner),
+                keyEquivalent: ""
+            )
+            aiItem.target = self
+            menu.addItem(aiItem)
+        }
+
         let scheduleTitle = store.isScheduleDrawerOpen ? "关闭课程表窗口" : "打开课程表窗口"
         let scheduleItem = NSMenuItem(
             title: scheduleTitle,
@@ -132,6 +143,7 @@ final class MenuBarController: NSObject {
     @objc private func handleToggleMainWindow() { onToggleMainWindow?() }
     @objc private func handleToggleScheduleDrawer() { onToggleScheduleDrawer?() }
     @objc private func handleQuickCapture() { onOpenQuickCapture?() }
+    @objc private func handleOpenAIPlanner() { onOpenAIPlanner?() }
     @objc private func handleTogglePin() { onTogglePinMode?() }
     @objc private func handleToggleMute() { onToggleMute?() }
     @objc private func handleQuit() { onQuit?() }

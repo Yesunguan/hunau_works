@@ -11,6 +11,8 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
     private var windowController: DesktopGlassWindowController!
     private var scheduleDrawerController: ScheduleDrawerWindowController!
     private var quickCaptureController: QuickCapturePanelController!
+    private var aiCoordinator: AIPlanCoordinator!
+    private var aiReviewController: AIPlanReviewPanelController!
     private var menuBarController: MenuBarController!
     private var refreshTimer: Timer?
 
@@ -46,6 +48,8 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
         let showQuickCaptureOnStart = args.contains("--preview-quick-capture")
         let showScheduleOnStart = args.contains("--preview-schedule")
         let seedScheduleDemo = args.contains("--preview-schedule-demo")
+        let previewAIBar = args.contains("--preview-ai-bar")
+        let previewAIReview = args.contains("--preview-ai-review")
 
         if forceFloating {
             store.settings.pinMode = .floating
@@ -98,14 +102,22 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
             }
         )
 
-        let rootView = MainGlassRootView(store: store, actions: actions)
+        self.aiCoordinator = AIPlanCoordinator(store: store)
+        if previewAIBar {
+            store.hasConfiguredAIKey = true
+        } else {
+            self.aiCoordinator.syncKeyStateOnLaunch()
+        }
+
+        let rootView = MainGlassRootView(store: store, aiCoordinator: aiCoordinator, actions: actions)
         self.windowController = DesktopGlassWindowController(store: store, rootView: rootView)
-        self.scheduleDrawerController = ScheduleDrawerWindowController(store: store) { [weak self] entry in
+        self.scheduleDrawerController = ScheduleDrawerWindowController(store: store, aiCoordinator: aiCoordinator) { [weak self] entry in
             guard let self else { return }
             let linkedCourse = self.store.ensureCourseForScheduleEntry(entry)
             self.quickCaptureController.present(prefillCourseId: linkedCourse.id, prefillTitle: "")
         }
         self.quickCaptureController = QuickCapturePanelController(store: store)
+        self.aiReviewController = AIPlanReviewPanelController(store: store, coordinator: aiCoordinator)
         self.menuBarController = MenuBarController(store: store)
 
         if let presetArg, let preset = WindowSizePreset(rawValue: presetArg) {
@@ -113,6 +125,24 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
         }
 
         // Wire callbacks (schedule window is fully detached and manages its own frame & visibility)
+        aiCoordinator.onPresentReview = { [weak self] draft, focusHint in
+            self?.aiReviewController.present(draft: draft, focusHint: focusHint)
+        }
+        aiCoordinator.onOpenScheduleWindow = { [weak self] in
+            guard let self else { return }
+            if !self.scheduleDrawerController.isVisible {
+                self.scheduleDrawerController.open(
+                    fallbackMainFrame: self.windowController.isVisible ? self.windowController.window.frame : nil,
+                    animated: true
+                )
+            } else {
+                self.scheduleDrawerController.window.orderFrontRegardless()
+            }
+            self.menuBarController.refresh()
+        }
+        aiCoordinator.onShowMainWindowForSettings = { [weak self] in
+            self?.windowController.showWindow(activate: true)
+        }
         scheduleDrawerController.onVisibilityChanged = { [weak self] _ in
             self?.menuBarController.refresh()
         }
@@ -126,6 +156,7 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
             self.windowController.applySettings(self.store.settings)
             self.scheduleDrawerController.applySettings(self.store.settings)
             self.quickCaptureController.applySettings(self.store.settings)
+            self.aiReviewController.applySettings(self.store.settings)
             self.hotKeyService.setEnabled(self.store.settings.globalHotKeyEnabled) { [weak self] in
                 self?.quickCaptureController.toggle()
             }
@@ -145,6 +176,12 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
         }
         menuBarController.onOpenQuickCapture = { [weak self] in
             self?.quickCaptureController.toggle()
+        }
+        menuBarController.onOpenAIPlanner = { [weak self] in
+            guard let self else { return }
+            self.store.showCompletedArchive = false
+            self.windowController.showWindow(activate: true)
+            self.aiCoordinator.requestFocusInput()
         }
         menuBarController.onTogglePinMode = { [weak self] in
             guard let self else { return }
@@ -192,6 +229,38 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
         }
         if showQuickCaptureOnStart {
             quickCaptureController.present()
+        }
+        if previewAIReview {
+            let previewDraft = AIPlanDraft(
+                originalInput: "下周三前交高数第七章习题，周六第2大节上创新创业实践",
+                homework: [
+                    AIHomeworkDraft(
+                        isSelected: true,
+                        title: "高数第七章习题",
+                        courseResolution: store.courses.first.map { .matchedExact(courseId: $0.id, courseName: $0.name) } ?? .unassigned,
+                        dueDate: QuickDateOption.nextWeek.resolveDate(),
+                        priority: .high,
+                        subtasks: ["完成 1–10 题", "整理为 PDF 提交"]
+                    )
+                ],
+                schedule: [
+                    AIScheduleDraft(
+                        isSelected: true,
+                        courseName: "创新创业实践",
+                        weekday: .saturday,
+                        startPeriod: 3,
+                        endPeriod: 4,
+                        location: "创新楼 108",
+                        startWeek: 1,
+                        endWeek: 16,
+                        weekParity: .all,
+                        colorHex: "#38BDF8",
+                        warnings: [AIPlanWarning(message: "示例预览：确认时间无冲突后可一键导入", isBlockingByDefault: false)]
+                    )
+                ],
+                clarifications: ["未指定具体时刻，已默认当天 23:59 截止"]
+            )
+            aiReviewController.present(draft: previewDraft, focusHint: .balanced)
         }
     }
 
