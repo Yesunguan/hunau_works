@@ -87,6 +87,7 @@ public enum AIPlanValidator {
         existingItems: [HomeworkItem],
         existingSchedule: [ScheduleEntry],
         scheduleSettings: ScheduleSettings,
+        referenceIndex: AIPlanReferenceIndex = .empty,
         now: Date = Date(),
         calendar: Calendar = .current
     ) throws -> AIPlanDraft {
@@ -98,6 +99,7 @@ public enum AIPlanValidator {
             existingItems: existingItems,
             existingSchedule: existingSchedule,
             scheduleSettings: scheduleSettings,
+            referenceIndex: referenceIndex,
             now: now,
             calendar: calendar
         )
@@ -110,12 +112,15 @@ public enum AIPlanValidator {
         existingItems: [HomeworkItem],
         existingSchedule: [ScheduleEntry],
         scheduleSettings: ScheduleSettings,
+        referenceIndex: AIPlanReferenceIndex = .empty,
         now: Date = Date(),
         calendar: Calendar = .current
     ) -> AIPlanDraft {
         var droppedNotes: [String] = []
         var hwDrafts: [AIHomeworkDraft] = []
         var scheduleDrafts: [AIScheduleDraft] = []
+        var hwUpdateDrafts: [AIHomeworkUpdateDraft] = []
+        var scheduleUpdateDrafts: [AIScheduleUpdateDraft] = []
         var colorOffset = courses.count + existingSchedule.count
 
         // 1. Validate homework items
@@ -339,6 +344,306 @@ public enum AIPlanValidator {
             )
         }
 
+        // 3. Validate existing homework updates / completions / deletions
+        let isBulkMutationBatch = (response.homeworkUpdates.count + response.scheduleUpdates.count) > 2
+
+        for (idx, raw) in response.homeworkUpdates.enumerated() {
+            let (targetItem, usedAmbiguousFallback, candidateCount) = resolveHomeworkTarget(
+                ref: raw.ref,
+                targetTitle: raw.targetTitle,
+                referenceIndex: referenceIndex,
+                existingItems: existingItems
+            )
+            guard let original = targetItem else {
+                let label = raw.targetTitle ?? raw.ref ?? "第 \(idx + 1) 项"
+                droppedNotes.append("未能在现有作业中找到「\(label)」，已跳过修改")
+                continue
+            }
+
+            // Avoid duplicate update targeting same item inside one response
+            if hwUpdateDrafts.contains(where: { $0.originalItem.id == original.id }) {
+                droppedNotes.append("同一作业「\(original.title)」存在多条冲突更新指令，仅保留首条")
+                continue
+            }
+
+            let action = parseHomeworkAction(raw.action)
+            var warnings: [AIPlanWarning] = []
+
+            if usedAmbiguousFallback {
+                let msg = candidateCount > 1
+                    ? "存在 \(candidateCount) 条相似作业，请核对目标是否为「\(original.title)」"
+                    : "未提供精确编号，按标题匹配到「\(original.title)」，请确认目标是否正确"
+                warnings.append(AIPlanWarning(message: msg, isBlockingByDefault: candidateCount > 1))
+            }
+
+            if action == .delete {
+                warnings.append(
+                    AIPlanWarning(
+                        message: "将删除已有作业「\(original.title)」，请确认（执行后仍支持撤销恢复）",
+                        isBlockingByDefault: false
+                    )
+                )
+            } else if isBulkMutationBatch {
+                warnings.append(
+                    AIPlanWarning(
+                        message: "本次批量修改多个已有项目，请核对变更前后对比",
+                        isBlockingByDefault: false
+                    )
+                )
+            }
+
+            let nextTitle: String
+            if let rawTitle = raw.title?.trimmingCharacters(in: .whitespacesAndNewlines), !rawTitle.isEmpty {
+                nextTitle = rawTitle
+            } else {
+                nextTitle = original.title
+            }
+
+            let nextCourseResolution: AICourseResolution
+            if let rawCourse = raw.course {
+                let trimmedCourse = rawCourse.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmedCourse.isEmpty || trimmedCourse == "不指定" || trimmedCourse.lowercased() == "null" {
+                    nextCourseResolution = .unassigned
+                } else {
+                    let res = resolveCourse(trimmedCourse, existingCourses: courses, colorOffset: colorOffset)
+                    switch res {
+                    case let .fuzzySuggested(_, matchedName, aiName):
+                        warnings.append(
+                            AIPlanWarning(
+                                message: "科目「\(aiName)」已模糊匹配到「\(matchedName)」，请确认",
+                                isBlockingByDefault: false
+                            )
+                        )
+                    case let .createNew(name, _):
+                        colorOffset += 1
+                        warnings.append(
+                            AIPlanWarning(
+                                message: "将自动新建科目标签「\(name)」",
+                                isBlockingByDefault: false
+                            )
+                        )
+                    case .matchedExact, .unassigned:
+                        break
+                    }
+                    nextCourseResolution = res
+                }
+            } else if let existingCourse = courses.first(where: { $0.id == original.courseId }) {
+                nextCourseResolution = .matchedExact(courseId: existingCourse.id, courseName: existingCourse.name)
+            } else {
+                nextCourseResolution = .unassigned
+            }
+
+            var nextDueDate = original.dueDate
+            if let dueStr = raw.due, !dueStr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if let parsedDue = parseLocalDate(dueStr, calendar: calendar) {
+                    nextDueDate = parsedDue
+                } else {
+                    warnings.append(
+                        AIPlanWarning(
+                            message: "新截止日期格式（\(dueStr)）无法识别，暂保留原截止时间",
+                            isBlockingByDefault: false
+                        )
+                    )
+                }
+            } else if let postponeDays = raw.postponeDays, postponeDays != 0 {
+                if let shifted = calendar.date(byAdding: .day, value: postponeDays, to: original.dueDate) {
+                    nextDueDate = shifted
+                }
+            }
+
+            if action == .update && nextDueDate != original.dueDate && nextDueDate < now {
+                warnings.append(
+                    AIPlanWarning(
+                        message: "调整后的截止时间早于当前时间，请确认",
+                        isBlockingByDefault: false
+                    )
+                )
+            }
+
+            let nextPriority = raw.priority.map { parsePriority($0) } ?? original.priority
+            let nextNotes = raw.notes?.trimmingCharacters(in: .whitespacesAndNewlines) ?? original.notes
+
+            let addSubtasks = raw.addSubtasks
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            let completeSubtasks = raw.completeSubtasks
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            let removeSubtasks = raw.removeSubtasks
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+
+            let defaultSelected = !warnings.contains(where: \.isBlockingByDefault)
+            hwUpdateDrafts.append(
+                AIHomeworkUpdateDraft(
+                    isSelected: defaultSelected,
+                    originalItem: original,
+                    action: action,
+                    updatedTitle: nextTitle,
+                    updatedCourseResolution: nextCourseResolution,
+                    updatedDueDate: nextDueDate,
+                    updatedPriority: nextPriority,
+                    updatedNotes: nextNotes,
+                    addedSubtasks: addSubtasks,
+                    completedSubtaskTitles: completeSubtasks,
+                    removedSubtaskTitles: removeSubtasks,
+                    reason: (raw.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+                    warnings: warnings
+                )
+            )
+        }
+
+        // 4. Validate existing schedule updates / deletions
+        let deletedScheduleIds = Set(
+            response.scheduleUpdates.compactMap { raw -> UUID? in
+                guard parseScheduleAction(raw.action) == .delete else { return nil }
+                return resolveScheduleTarget(
+                    ref: raw.ref,
+                    targetCourse: raw.targetCourse,
+                    referenceIndex: referenceIndex,
+                    existingSchedule: existingSchedule
+                ).entry?.id
+            }
+        )
+
+        for (idx, raw) in response.scheduleUpdates.enumerated() {
+            let (targetEntry, usedAmbiguousFallback, candidateCount) = resolveScheduleTarget(
+                ref: raw.ref,
+                targetCourse: raw.targetCourse,
+                referenceIndex: referenceIndex,
+                existingSchedule: existingSchedule
+            )
+            guard let original = targetEntry else {
+                let label = raw.targetCourse ?? raw.ref ?? "第 \(idx + 1) 门课"
+                droppedNotes.append("未能在现有课表中找到「\(label)」，已跳过修改")
+                continue
+            }
+
+            if scheduleUpdateDrafts.contains(where: { $0.originalEntry.id == original.id }) {
+                droppedNotes.append("同一课程「\(original.courseName)」存在多条更新指令，仅保留首条")
+                continue
+            }
+
+            let action = parseScheduleAction(raw.action)
+            var warnings: [AIPlanWarning] = []
+
+            if usedAmbiguousFallback {
+                let msg = candidateCount > 1
+                    ? "课表中有 \(candidateCount) 节同名课程，请确认是否修改「\(original.courseName)（\(original.weekday.shortLabel) \(original.periodLabel(mode: .big))）」"
+                    : "未提供精确编号，按课名匹配到「\(original.courseName)」，请确认目标是否正确"
+                warnings.append(AIPlanWarning(message: msg, isBlockingByDefault: candidateCount > 1))
+            }
+
+            if action == .delete {
+                warnings.append(
+                    AIPlanWarning(
+                        message: "将删除已有课程「\(original.courseName)」，请确认（执行后仍支持撤销恢复）",
+                        isBlockingByDefault: false
+                    )
+                )
+            } else if isBulkMutationBatch {
+                warnings.append(
+                    AIPlanWarning(
+                        message: "本次批量修改多个已有项目，请核对变更前后对比",
+                        isBlockingByDefault: false
+                    )
+                )
+            }
+
+            let nextCourseName: String
+            if let rawName = raw.course?.trimmingCharacters(in: .whitespacesAndNewlines), !rawName.isEmpty {
+                nextCourseName = rawName
+            } else {
+                nextCourseName = original.courseName
+            }
+
+            let nextWeekday: Weekday
+            if let wdRaw = raw.weekday, let parsedWd = Weekday(rawValue: wdRaw) {
+                nextWeekday = parsedWd
+            } else {
+                nextWeekday = original.weekday
+            }
+
+            let nextStartPeriod: Int
+            let nextEndPeriod: Int
+            if raw.bigPeriodStart != nil || raw.bigPeriodEnd != nil {
+                let origBigStart = max(1, min(6, (original.startPeriod + 1) / 2))
+                let rawBigS = raw.bigPeriodStart ?? origBigStart
+                let rawBigE = raw.bigPeriodEnd ?? rawBigS
+                if rawBigS < 1 || rawBigS > 6 || rawBigE < 1 || rawBigE > 6 {
+                    warnings.append(
+                        AIPlanWarning(
+                            message: "大节节次已自动校准为 1–6 大节范围内，请确认",
+                            isBlockingByDefault: false
+                        )
+                    )
+                }
+                let bS = max(1, min(6, rawBigS))
+                let bE = max(bS, min(6, rawBigE))
+                nextStartPeriod = (bS - 1) * 2 + 1
+                nextEndPeriod = bE * 2
+            } else {
+                nextStartPeriod = original.startPeriod
+                nextEndPeriod = original.endPeriod
+            }
+
+            let maxWeeks = max(1, scheduleSettings.totalWeeks)
+            let nextStartWeek = max(1, min(maxWeeks, raw.startWeek ?? original.startWeek))
+            let nextEndWeek = max(nextStartWeek, min(maxWeeks, raw.endWeek ?? original.endWeek))
+            let nextParity = raw.parity.map { parseParity($0) } ?? original.weekParity
+            let nextLocation = raw.location?.trimmingCharacters(in: .whitespacesAndNewlines) ?? original.location
+            let nextTeacher = raw.teacher?.trimmingCharacters(in: .whitespacesAndNewlines) ?? original.teacher
+            let nextNotes = raw.notes?.trimmingCharacters(in: .whitespacesAndNewlines) ?? original.notes
+
+            let draftItem = AIScheduleUpdateDraft(
+                isSelected: true,
+                originalEntry: original,
+                action: action,
+                updatedCourseName: nextCourseName,
+                updatedWeekday: nextWeekday,
+                updatedStartPeriod: nextStartPeriod,
+                updatedEndPeriod: nextEndPeriod,
+                updatedLocation: nextLocation,
+                updatedTeacher: nextTeacher,
+                updatedStartWeek: nextStartWeek,
+                updatedEndWeek: nextEndWeek,
+                updatedWeekParity: nextParity,
+                updatedNotes: nextNotes,
+                reason: (raw.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+                warnings: warnings
+            )
+
+            if action == .update {
+                let candidateEntry = draftItem.toUpdatedEntry()
+                // Conflict check against other existing entries (excluding self and deleted entries in this batch)
+                let otherExisting = existingSchedule.filter {
+                    $0.id != original.id && !deletedScheduleIds.contains($0.id)
+                }
+                if let conflict = findScheduleConflict(
+                    for: candidateEntry,
+                    against: otherExisting,
+                    totalWeeks: maxWeeks
+                ) {
+                    var updatedWarnings = draftItem.warnings
+                    updatedWarnings.append(
+                        AIPlanWarning(
+                            message: "调整后与「\(conflict.courseName)」（\(conflict.weekRangeText)）时间冲突",
+                            isBlockingByDefault: true
+                        )
+                    )
+                    var flagged = draftItem
+                    flagged.warnings = updatedWarnings
+                    flagged.isSelected = false
+                    scheduleUpdateDrafts.append(flagged)
+                    continue
+                }
+            }
+
+            var finalized = draftItem
+            finalized.isSelected = !finalized.warnings.contains(where: \.isBlockingByDefault)
+            scheduleUpdateDrafts.append(finalized)
+        }
+
         let cleanClarifications = response.clarifications
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -347,6 +652,8 @@ public enum AIPlanValidator {
             originalInput: originalInput,
             homework: hwDrafts,
             schedule: scheduleDrafts,
+            homeworkUpdates: hwUpdateDrafts,
+            scheduleUpdates: scheduleUpdateDrafts,
             clarifications: cleanClarifications,
             droppedNotes: droppedNotes
         )
@@ -411,6 +718,88 @@ public enum AIPlanValidator {
         case "odd", "单", "单周": return .odd
         case "even", "双", "双周": return .even
         default: return .all
+        }
+    }
+
+    private static func resolveHomeworkTarget(
+        ref: String?,
+        targetTitle: String?,
+        referenceIndex: AIPlanReferenceIndex,
+        existingItems: [HomeworkItem]
+    ) -> (item: HomeworkItem?, ambiguousFallback: Bool, candidateCount: Int) {
+        if let rawRef = ref?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+           !rawRef.isEmpty,
+           let exactRefItem = referenceIndex.homeworkByRef[rawRef] {
+            return (exactRefItem, false, 1)
+        }
+
+        let needle = normalizeComparisonText(targetTitle ?? "")
+        guard !needle.isEmpty else {
+            return (nil, false, 0)
+        }
+
+        let exactMatches = existingItems.filter { normalizeComparisonText($0.title) == needle }
+        if !exactMatches.isEmpty {
+            let activeFirst = exactMatches.first(where: { !$0.isCompleted }) ?? exactMatches[0]
+            return (activeFirst, true, exactMatches.count)
+        }
+
+        let fuzzyMatches = existingItems.filter {
+            let norm = normalizeComparisonText($0.title)
+            return norm.contains(needle) || needle.contains(norm)
+        }
+        if !fuzzyMatches.isEmpty {
+            let activeFirst = fuzzyMatches.first(where: { !$0.isCompleted }) ?? fuzzyMatches[0]
+            return (activeFirst, true, fuzzyMatches.count)
+        }
+        return (nil, false, 0)
+    }
+
+    private static func resolveScheduleTarget(
+        ref: String?,
+        targetCourse: String?,
+        referenceIndex: AIPlanReferenceIndex,
+        existingSchedule: [ScheduleEntry]
+    ) -> (entry: ScheduleEntry?, ambiguousFallback: Bool, candidateCount: Int) {
+        if let rawRef = ref?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+           !rawRef.isEmpty,
+           let exactRefEntry = referenceIndex.scheduleByRef[rawRef] {
+            return (exactRefEntry, false, 1)
+        }
+
+        let needle = normalizeComparisonText(targetCourse ?? "")
+        guard !needle.isEmpty else {
+            return (nil, false, 0)
+        }
+
+        let exactMatches = existingSchedule.filter { normalizeComparisonText($0.courseName) == needle }
+        if !exactMatches.isEmpty {
+            return (exactMatches[0], true, exactMatches.count)
+        }
+
+        let fuzzyMatches = existingSchedule.filter {
+            let norm = normalizeComparisonText($0.courseName)
+            return norm.contains(needle) || needle.contains(norm)
+        }
+        if !fuzzyMatches.isEmpty {
+            return (fuzzyMatches[0], true, fuzzyMatches.count)
+        }
+        return (nil, false, 0)
+    }
+
+    private static func parseHomeworkAction(_ raw: String?) -> AIHomeworkAction {
+        switch (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "complete", "done", "finish", "已完成": return .complete
+        case "reopen", "incomplete", "undo", "恢复": return .reopen
+        case "delete", "remove", "删除": return .delete
+        default: return .update
+        }
+    }
+
+    private static func parseScheduleAction(_ raw: String?) -> AIScheduleAction {
+        switch (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "delete", "remove", "删除": return .delete
+        default: return .update
         }
     }
 

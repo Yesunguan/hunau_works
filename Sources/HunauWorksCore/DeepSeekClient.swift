@@ -141,7 +141,7 @@ public struct DeepSeekClient: Sendable {
             ],
             response_format: .init(type: "json_object"),
             thinking: .init(type: enableThinking ? "enabled" : "disabled"),
-            max_tokens: enableThinking ? 4096 : 2048,
+            max_tokens: enableThinking ? 4096 : 2560,
             stream: false,
             temperature: enableThinking ? nil : 0.1
         )
@@ -161,6 +161,7 @@ public struct DeepSeekClient: Sendable {
                         existingItems: existingItems,
                         existingSchedule: existingSchedule,
                         scheduleSettings: scheduleSettings,
+                        referenceIndex: prompts.referenceIndex,
                         now: now,
                         calendar: calendar
                     )

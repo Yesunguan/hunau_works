@@ -945,6 +945,226 @@ enum HunauWorksTestRunner {
             try assertEqual(store.courses.count, initialCourseCount)
         }
 
+        run("AI 短编号定位修改/完成/子任务补丁/删除、冲突自排除与快照无损撤销") {
+            let tempDir = try makeTempDir()
+            defer { try? FileManager.default.removeItem(at: tempDir) }
+            let storeURL = tempDir.appendingPathComponent("ai_mutate.json")
+            let store = HomeworkStore(persistence: PersistenceService(fileURL: storeURL))
+            store.clearSampleItems()
+
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = try unwrap(TimeZone(secondsFromGMT: 8 * 3600))
+            let now = try unwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 2, hour: 12, minute: 0)))
+
+            let mathCourse = store.courses[0]
+            let hwDue = try unwrap(AIPlanValidator.parseLocalDate("2026-12-04T23:59", calendar: calendar))
+            let hw1 = try unwrap(
+                store.addHomework(
+                    title: "高数定积分习题",
+                    courseId: mathCourse.id,
+                    dueDate: hwDue,
+                    priority: .medium,
+                    notes: "教材 P184，保留原备注",
+                    subtasks: [Subtask(title: "基础题"), Subtask(title: "证明题")],
+                    attachments: [HomeworkAttachment(title: "网课入口", location: "https://example.com", kind: .url)],
+                    now: now
+                )
+            )
+            let hw2 = try unwrap(
+                store.addHomework(
+                    title: "英语作文初稿",
+                    courseId: store.courses[2].id,
+                    dueDate: hwDue.addingTimeInterval(24 * 3600),
+                    priority: .low,
+                    now: now
+                )
+            )
+
+            let sc1 = ScheduleEntry(
+                courseName: "数据结构",
+                location: "十教北 201",
+                teacher: "张老师",
+                weekday: .tuesday,
+                startPeriod: 1,
+                endPeriod: 2,
+                startWeek: 1,
+                endWeek: 16
+            )
+            let sc2 = ScheduleEntry(
+                courseName: "大学英语",
+                location: "八教 305",
+                teacher: "李老师",
+                weekday: .tuesday,
+                startPeriod: 5,
+                endPeriod: 6,
+                startWeek: 1,
+                endWeek: 16
+            )
+            store.addScheduleEntry(sc1)
+            store.addScheduleEntry(sc2)
+
+            let prompts = AIPlanPromptBuilder.build(
+                userInput: "把高数推迟两天调成高优、完成基础题并加个提交PDF步骤，英语作文标为已完成，数据结构教室改到十一教南305",
+                courses: store.courses,
+                existingItems: store.items,
+                existingSchedule: store.scheduleEntries,
+                scheduleSettings: store.scheduleSettings,
+                now: now,
+                calendar: calendar
+            )
+            try assertEqual(prompts.referenceIndex.homeworkByRef["H1"]?.id, hw1.id)
+            try assertEqual(prompts.referenceIndex.homeworkByRef["H2"]?.id, hw2.id)
+            try assertEqual(prompts.referenceIndex.scheduleByRef["S1"]?.id, sc1.id)
+            try assertEqual(prompts.referenceIndex.scheduleByRef["S2"]?.id, sc2.id)
+
+            // 1. Clean 2-item update via exact ref IDs (0 warnings, preserves existing notes & attachments)
+            let updateJSON = """
+            {
+              "homework": [],
+              "schedule": [],
+              "homeworkUpdates": [
+                {
+                  "ref": "H1",
+                  "targetTitle": "高数定积分习题",
+                  "action": "update",
+                  "postponeDays": 2,
+                  "priority": "high",
+                  "addSubtasks": ["提交 PDF"],
+                  "completeSubtasks": ["基础题"],
+                  "removeSubtasks": [],
+                  "reason": "顺延两天并更新子任务"
+                }
+              ],
+              "scheduleUpdates": [
+                {
+                  "ref": "S1",
+                  "targetCourse": "数据结构",
+                  "action": "update",
+                  "location": "十一教南 305",
+                  "reason": "变更教室"
+                }
+              ],
+              "clarifications": []
+            }
+            """
+
+            let cleanUpdateDraft = try AIPlanValidator.validate(
+                rawJSON: updateJSON,
+                originalInput: "测试修改",
+                courses: store.courses,
+                existingItems: store.items,
+                existingSchedule: store.scheduleEntries,
+                scheduleSettings: store.scheduleSettings,
+                referenceIndex: prompts.referenceIndex,
+                now: now,
+                calendar: calendar
+            )
+            try assertTrue(!cleanUpdateDraft.hasAnyWarning, "clean 2-item ref-matched updates without delete/conflict should have 0 warnings")
+            try assertEqual(cleanUpdateDraft.homeworkUpdates.count, 1)
+            try assertEqual(cleanUpdateDraft.scheduleUpdates.count, 1)
+
+            let receipt = store.applyAIPlanDraft(cleanUpdateDraft, now: now)
+            try assertEqual(receipt.updatedHomeworkTitles.count, 1)
+            try assertEqual(receipt.updatedScheduleNames.count, 1)
+
+            let modifiedHW1 = try unwrap(store.item(for: hw1.id))
+            try assertEqual(modifiedHW1.priority, .high)
+            try assertEqual(modifiedHW1.notes, "教材 P184，保留原备注")
+            try assertEqual(modifiedHW1.attachments.count, 1)
+            try assertEqual(modifiedHW1.subtasks.count, 3)
+            try assertEqual(modifiedHW1.subtasks[0].isCompleted, true)
+            try assertEqual(modifiedHW1.subtasks[2].title, "提交 PDF")
+            try assertTrue(modifiedHW1.dueDate > hwDue, "postponeDays should move dueDate forward")
+
+            let modifiedSC1 = try unwrap(store.scheduleEntry(for: sc1.id))
+            try assertEqual(modifiedSC1.location, "十一教南 305")
+            try assertEqual(modifiedSC1.teacher, "张老师")
+
+            // 2. Snapshot Undo must revert every single field, subtask & schedule entry identically
+            store.undoAIPlanApply(receipt)
+            let restoredHW1 = try unwrap(store.item(for: hw1.id))
+            try assertEqual(restoredHW1.priority, .medium)
+            try assertEqual(restoredHW1.dueDate, hwDue)
+            try assertEqual(restoredHW1.subtasks.count, 2)
+            try assertEqual(restoredHW1.subtasks[0].isCompleted, false)
+            try assertEqual(try unwrap(store.scheduleEntry(for: sc1.id)).location, "十教北 201")
+
+            // 2b. Bulk (>2) updates trigger safety review warning, and completing hw2 also works cleanly
+            let bulkJSON = """
+            {
+              "homeworkUpdates": [
+                {"ref": "H1", "action": "update", "priority": "high"},
+                {"ref": "H2", "action": "complete", "reason": "已完成"}
+              ],
+              "scheduleUpdates": [
+                {"ref": "S1", "action": "update", "location": "十一教南 306"}
+              ]
+            }
+            """
+            let bulkDraft = try AIPlanValidator.validate(
+                rawJSON: bulkJSON,
+                originalInput: "批量修改",
+                courses: store.courses,
+                existingItems: store.items,
+                existingSchedule: store.scheduleEntries,
+                scheduleSettings: store.scheduleSettings,
+                referenceIndex: prompts.referenceIndex,
+                now: now,
+                calendar: calendar
+            )
+            try assertTrue(bulkDraft.hasAnyWarning, "bulk (>2) mutations should trigger confirmation warning")
+            let bulkReceipt = store.applyAIPlanDraft(bulkDraft, now: now)
+            try assertEqual(try unwrap(store.item(for: hw2.id)).isCompleted, true)
+            store.undoAIPlanApply(bulkReceipt)
+            try assertEqual(try unwrap(store.item(for: hw2.id)).isCompleted, false)
+
+            // 3. Safety checks: delete always triggers ⚠, schedule update moving onto sc2 detects conflict, deleting preserves snapshot undo
+            let riskyJSON = """
+            {
+              "homeworkUpdates": [
+                {
+                  "ref": "H2",
+                  "action": "delete",
+                  "reason": "不需要了"
+                }
+              ],
+              "scheduleUpdates": [
+                {
+                  "ref": "S1",
+                  "action": "update",
+                  "weekday": 2,
+                  "bigPeriodStart": 3,
+                  "bigPeriodEnd": 3,
+                  "reason": "尝试调到周二第3大节"
+                }
+              ]
+            }
+            """
+            let riskyDraft = try AIPlanValidator.validate(
+                rawJSON: riskyJSON,
+                originalInput: "删除和冲突调课",
+                courses: store.courses,
+                existingItems: store.items,
+                existingSchedule: store.scheduleEntries,
+                scheduleSettings: store.scheduleSettings,
+                referenceIndex: prompts.referenceIndex,
+                now: now,
+                calendar: calendar
+            )
+            try assertTrue(riskyDraft.hasAnyWarning, "delete and conflict must trigger warnings")
+            try assertEqual(riskyDraft.homeworkUpdates[0].isSelected, true)
+            try assertEqual(riskyDraft.homeworkUpdates[0].warnings.count, 1)
+            try assertEqual(riskyDraft.scheduleUpdates[0].isSelected, false)
+            try assertEqual(riskyDraft.scheduleUpdates[0].warnings.count, 1)
+
+            // Confirm deleting hw2, then undo to prove deleted item comes back intact
+            let deleteReceipt = store.applyAIPlanDraft(riskyDraft, now: now)
+            try assertEqual(deleteReceipt.deletedHomeworkTitles, ["英语作文初稿"])
+            try assertEqual(store.item(for: hw2.id), nil)
+            store.undoAIPlanApply(deleteReceipt)
+            try assertEqual(store.item(for: hw2.id)?.title, "英语作文初稿")
+        }
+
         print("Test Summary: \(counter.passed) passed, \(counter.failed) failed.")
         if counter.failed > 0 {
             exit(1)

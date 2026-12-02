@@ -231,8 +231,9 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
             quickCaptureController.present()
         }
         if previewAIReview {
+            let sampleExisting = store.items.first ?? HomeworkItem(title: "班主任作业", dueDate: Date().addingTimeInterval(3600 * 24))
             let previewDraft = AIPlanDraft(
-                originalInput: "下周三前交高数第七章习题，周六第2大节上创新创业实践",
+                originalInput: "下周三前交高数第七章习题，周六第2大节上创新创业实践，把班主任作业标为高优并顺延两天",
                 homework: [
                     AIHomeworkDraft(
                         isSelected: true,
@@ -256,6 +257,18 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
                         weekParity: .all,
                         colorHex: "#38BDF8",
                         warnings: [AIPlanWarning(message: "示例预览：确认时间无冲突后可一键导入", isBlockingByDefault: false)]
+                    )
+                ],
+                homeworkUpdates: [
+                    AIHomeworkUpdateDraft(
+                        isSelected: true,
+                        originalItem: sampleExisting,
+                        action: .update,
+                        updatedTitle: sampleExisting.title,
+                        updatedCourseResolution: store.course(for: sampleExisting.courseId).map { .matchedExact(courseId: $0.id, courseName: $0.name) } ?? .unassigned,
+                        updatedDueDate: sampleExisting.dueDate.addingTimeInterval(48 * 3600),
+                        updatedPriority: .high,
+                        reason: "推迟两天并调高优先级"
                     )
                 ],
                 clarifications: ["未指定具体时刻，已默认当天 23:59 截止"]

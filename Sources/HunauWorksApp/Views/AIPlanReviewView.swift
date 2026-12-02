@@ -53,15 +53,29 @@ struct AIPlanReviewView: View {
                             )
                         }
 
+                        if !draft.homeworkUpdates.isEmpty {
+                            sectionTitle("修改 / 删除已有作业", count: draft.homeworkUpdates.count, symbol: "pencil.and.list.clipboard")
+                            ForEach($draft.homeworkUpdates) { $hwUpd in
+                                homeworkUpdateReviewCard($hwUpd)
+                            }
+                        }
+
+                        if !draft.scheduleUpdates.isEmpty {
+                            sectionTitle("修改 / 删除已有课程", count: draft.scheduleUpdates.count, symbol: "calendar.badge.clock")
+                            ForEach($draft.scheduleUpdates) { $scUpd in
+                                scheduleUpdateReviewCard($scUpd)
+                            }
+                        }
+
                         if !draft.homework.isEmpty {
-                            sectionTitle("作业待办", count: draft.homework.count, symbol: "checklist")
+                            sectionTitle("新增作业待办", count: draft.homework.count, symbol: "checklist")
                             ForEach($draft.homework) { $hw in
                                 homeworkReviewCard($hw)
                             }
                         }
 
                         if !draft.schedule.isEmpty {
-                            sectionTitle("课程安排", count: draft.schedule.count, symbol: "calendar.day.timeline.left")
+                            sectionTitle("新增课程安排", count: draft.schedule.count, symbol: "calendar.day.timeline.left")
                             ForEach($draft.schedule) { $sc in
                                 scheduleReviewCard($sc)
                             }
@@ -116,7 +130,7 @@ struct AIPlanReviewView: View {
                             .background(Capsule().fill(Color(hex: "#FF9438").opacity(0.16)))
                     }
                 }
-                Text("共识别 \(draft.homework.count) 项作业 · \(draft.schedule.count) 门课程，确认无误后导入")
+                Text(headerSummaryText)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
@@ -131,8 +145,338 @@ struct AIPlanReviewView: View {
             }
             .buttonStyle(.plain)
             .keyboardShortcut(.escape, modifiers: [])
-            .help("取消本次导入 (Esc)")
+            .help("取消本次操作 (Esc)")
         }
+    }
+
+    private var headerSummaryText: String {
+        var parts: [String] = []
+        let addCount = draft.homework.count + draft.schedule.count
+        let updCount = draft.homeworkUpdates.filter { $0.action != .delete }.count
+            + draft.scheduleUpdates.filter { $0.action != .delete }.count
+        let delCount = draft.homeworkUpdates.filter { $0.action == .delete }.count
+            + draft.scheduleUpdates.filter { $0.action == .delete }.count
+        if addCount > 0 { parts.append("新增 \(addCount) 项") }
+        if updCount > 0 { parts.append("更新 \(updCount) 项") }
+        if delCount > 0 { parts.append("删除 \(delCount) 项") }
+        let prefix = parts.isEmpty ? "共 \(draft.totalItemCount) 项" : parts.joined(separator: " · ")
+        return "\(prefix)，确认无误后执行"
+    }
+
+    // MARK: - Update / Delete Cards
+
+    private func homeworkUpdateReviewCard(_ hwUpd: Binding<AIHomeworkUpdateDraft>) -> some View {
+        let upd = hwUpd.wrappedValue
+        let hasWarn = !upd.warnings.isEmpty
+        let actionColor: Color = {
+            switch upd.action {
+            case .delete: return Color(hex: "#FF4D5E")
+            case .complete: return Color(hex: "#34D399")
+            case .reopen: return Color(hex: "#60A5FA")
+            case .update: return Color(hex: "#A78BFA")
+            }
+        }()
+        let diffLines = upd.changeSummaryLines(courses: store.courses)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Button {
+                    hwUpd.wrappedValue.isSelected.toggle()
+                } label: {
+                    Image(systemName: upd.isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 17))
+                        .foregroundStyle(upd.isSelected ? actionColor : .secondary)
+                }
+                .buttonStyle(.plain)
+
+                Text(upd.action.label)
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(actionColor)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(Capsule().fill(actionColor.opacity(0.16)))
+
+                if upd.action == .delete {
+                    Text(upd.originalItem.title)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .strikethrough(upd.isSelected, color: actionColor)
+                        .foregroundStyle(upd.isSelected ? .primary : .secondary)
+                    Spacer()
+                } else {
+                    TextField("作业标题", text: hwUpd.updatedTitle)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 13.5, weight: .semibold))
+
+                    Menu {
+                        Button("不指定科目") {
+                            setHomeworkUpdateCourse(hwUpd, resolution: .unassigned)
+                        }
+                        Divider()
+                        ForEach(store.courses) { course in
+                            Button {
+                                setHomeworkUpdateCourse(hwUpd, resolution: .matchedExact(courseId: course.id, courseName: course.name))
+                            } label: {
+                                Label(course.name, systemImage: course.iconName)
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(courseColor(for: upd.updatedCourseResolution))
+                                .frame(width: 6.5, height: 6.5)
+                            Text(upd.updatedCourseResolution.displayLabel)
+                                .font(.system(size: 11, weight: .medium))
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .glassEffect(.regular.interactive(), in: .capsule)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                }
+            }
+
+            if upd.action != .delete {
+                HStack(spacing: 10) {
+                    DatePicker(
+                        "",
+                        selection: hwUpd.updatedDueDate,
+                        displayedComponents: [.date, .hourAndMinute]
+                    )
+                    .labelsHidden()
+                    .onChange(of: hwUpd.wrappedValue.updatedDueDate) { _, newDate in
+                        if newDate >= Date() {
+                            hwUpd.wrappedValue.warnings.removeAll { $0.message.contains("早于当前时间") }
+                        }
+                    }
+
+                    Spacer()
+
+                    Picker("", selection: hwUpd.updatedPriority) {
+                        ForEach(HomeworkPriority.allCases, id: \.self) { p in
+                            Text("\(p.label)优先级").tag(p)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 98)
+                }
+            }
+
+            if !diffLines.isEmpty {
+                VStack(alignment: .leading, spacing: 2.5) {
+                    ForEach(diffLines, id: \.self) { line in
+                        HStack(spacing: 5) {
+                            Image(systemName: upd.action == .delete ? "trash" : "arrow.right")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(actionColor)
+                            Text(line)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(actionColor.opacity(0.08))
+                )
+            }
+
+            if !upd.reason.isEmpty {
+                Text("原因：\(upd.reason)")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.tertiary)
+            }
+
+            ForEach(upd.warnings) { warn in
+                warningBadge(warn.message)
+            }
+        }
+        .padding(11)
+        .glassContentCard(
+            cornerRadius: 13,
+            isSelected: upd.isSelected,
+            accent: upd.action == .delete ? Color(hex: "#FF4D5E") : (hasWarn ? Color(hex: "#FF9438") : actionColor)
+        )
+        .opacity(upd.isSelected ? 1.0 : 0.72)
+    }
+
+    private func scheduleUpdateReviewCard(_ scUpd: Binding<AIScheduleUpdateDraft>) -> some View {
+        let upd = scUpd.wrappedValue
+        let hasWarn = !upd.warnings.isEmpty
+        let actionColor: Color = upd.action == .delete ? Color(hex: "#FF4D5E") : Color(hex: "#A78BFA")
+        let bigSlots = store.scheduleSettings.bigPeriodSlots()
+        let diffLines = upd.changeSummaryLines()
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Button {
+                    scUpd.wrappedValue.isSelected.toggle()
+                } label: {
+                    Image(systemName: upd.isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 17))
+                        .foregroundStyle(upd.isSelected ? actionColor : .secondary)
+                }
+                .buttonStyle(.plain)
+
+                Text(upd.action.label)
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(actionColor)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(Capsule().fill(actionColor.opacity(0.16)))
+
+                Circle()
+                    .fill(Color(hex: upd.originalEntry.colorHex))
+                    .frame(width: 8, height: 8)
+
+                if upd.action == .delete {
+                    Text(upd.originalEntry.courseName)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .strikethrough(upd.isSelected, color: actionColor)
+                    Spacer()
+                } else {
+                    TextField("课程名称", text: scUpd.updatedCourseName)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 13.5, weight: .semibold))
+
+                    Text(store.scheduleSettings.timeRangeText(startPeriod: upd.updatedStartPeriod, endPeriod: upd.updatedEndPeriod))
+                        .font(.system(size: 11, weight: .medium, design: .rounded))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if upd.action != .delete {
+                HStack(spacing: 8) {
+                    Picker("星期", selection: scUpd.updatedWeekday) {
+                        ForEach(Weekday.allCases) { d in
+                            Text(d.shortLabel).tag(d)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 72)
+                    .onChange(of: scUpd.wrappedValue.updatedWeekday) { _, _ in
+                        refreshScheduleUpdateWarnings(scUpd)
+                    }
+
+                    Picker("开始大节", selection: Binding(
+                        get: { upd.startBigPeriod },
+                        set: { newBig in
+                            let wasSingle = (upd.startBigPeriod == upd.endBigPeriod)
+                            scUpd.wrappedValue.updatedStartPeriod = (newBig - 1) * 2 + 1
+                            if wasSingle || upd.endBigPeriod < newBig {
+                                scUpd.wrappedValue.updatedEndPeriod = newBig * 2
+                            }
+                            refreshScheduleUpdateWarnings(scUpd)
+                        }
+                    )) {
+                        ForEach(bigSlots) { slot in
+                            Text(slot.titleText).tag(slot.index)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 86)
+
+                    Text("至")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+
+                    Picker("结束大节", selection: Binding(
+                        get: { upd.endBigPeriod },
+                        set: { newEndBig in
+                            scUpd.wrappedValue.updatedEndPeriod = max(upd.startBigPeriod, newEndBig) * 2
+                            refreshScheduleUpdateWarnings(scUpd)
+                        }
+                    )) {
+                        ForEach(bigSlots.filter { $0.index >= upd.startBigPeriod }) { slot in
+                            Text(slot.titleText).tag(slot.index)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 86)
+
+                    Spacer()
+
+                    Picker("单双周", selection: scUpd.updatedWeekParity) {
+                        ForEach(WeekParity.allCases, id: \.self) { p in
+                            Text(p.label).tag(p)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 68)
+                    .onChange(of: scUpd.wrappedValue.updatedWeekParity) { _, _ in
+                        refreshScheduleUpdateWarnings(scUpd)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    TextField("教室地点（选填）", text: scUpd.updatedLocation)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11.5))
+
+                    TextField("教师（选填）", text: scUpd.updatedTeacher)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11.5))
+                        .frame(width: 110)
+
+                    Stepper("\(upd.updatedStartWeek)–\(upd.updatedEndWeek)周", onIncrement: {
+                        if scUpd.wrappedValue.updatedEndWeek < store.scheduleSettings.totalWeeks {
+                            scUpd.wrappedValue.updatedEndWeek += 1
+                            refreshScheduleUpdateWarnings(scUpd)
+                        }
+                    }, onDecrement: {
+                        if scUpd.wrappedValue.updatedEndWeek > scUpd.wrappedValue.updatedStartWeek {
+                            scUpd.wrappedValue.updatedEndWeek -= 1
+                            refreshScheduleUpdateWarnings(scUpd)
+                        }
+                    })
+                    .font(.system(size: 11))
+                    .fixedSize()
+                }
+            }
+
+            if !diffLines.isEmpty {
+                VStack(alignment: .leading, spacing: 2.5) {
+                    ForEach(diffLines, id: \.self) { line in
+                        HStack(spacing: 5) {
+                            Image(systemName: upd.action == .delete ? "trash" : "arrow.right")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(actionColor)
+                            Text(line)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(actionColor.opacity(0.08))
+                )
+            }
+
+            if !upd.reason.isEmpty {
+                Text("原因：\(upd.reason)")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.tertiary)
+            }
+
+            ForEach(upd.warnings) { warn in
+                warningBadge(warn.message)
+            }
+        }
+        .padding(11)
+        .glassContentCard(
+            cornerRadius: 13,
+            isSelected: upd.isSelected,
+            accent: upd.action == .delete ? Color(hex: "#FF4D5E") : (hasWarn ? Color(hex: "#FF9438") : Color(hex: upd.originalEntry.colorHex))
+        )
+        .opacity(upd.isSelected ? 1.0 : 0.72)
     }
 
     // MARK: - Homework Card
@@ -408,7 +752,7 @@ struct AIPlanReviewView: View {
                 coordinator.commitReviewedDraft(draft)
                 onClose()
             } label: {
-                Text("确认添加（\(draft.selectedCount) 项）")
+                Text("确认执行（\(draft.selectedCount) 项）")
                     .font(.system(size: 12, weight: .semibold))
             }
             .buttonStyle(.glassProminent)
@@ -522,5 +866,34 @@ struct AIPlanReviewView: View {
         }
 
         sc.wrappedValue.warnings = rebuiltWarnings
+    }
+
+    private func setHomeworkUpdateCourse(_ hwUpd: Binding<AIHomeworkUpdateDraft>, resolution: AICourseResolution) {
+        hwUpd.wrappedValue.updatedCourseResolution = resolution
+        hwUpd.wrappedValue.warnings.removeAll {
+            $0.message.contains("模糊匹配") || $0.message.contains("自动新建科目标签")
+        }
+    }
+
+    private func refreshScheduleUpdateWarnings(_ scUpd: Binding<AIScheduleUpdateDraft>) {
+        let current = scUpd.wrappedValue
+        guard current.action == .update else { return }
+        let candidate = current.toUpdatedEntry()
+        var preserved = current.warnings.filter { !$0.message.contains("时间冲突") }
+
+        let others = store.scheduleEntries.filter { $0.id != current.originalEntry.id }
+        if let conflict = AIPlanValidator.findScheduleConflict(
+            for: candidate,
+            against: others,
+            totalWeeks: store.scheduleSettings.totalWeeks
+        ) {
+            preserved.append(
+                AIPlanWarning(
+                    message: "调整后与「\(conflict.courseName)」（\(conflict.weekRangeText)）时间冲突",
+                    isBlockingByDefault: true
+                )
+            )
+        }
+        scUpd.wrappedValue.warnings = preserved
     }
 }

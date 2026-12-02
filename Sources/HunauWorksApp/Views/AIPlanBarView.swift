@@ -17,9 +17,9 @@ struct AIPlanBarView: View {
     private var placeholderText: String {
         switch focusHint {
         case .balanced:
-            return "告诉 AI 你的安排，回车智能部署作业或课表..."
+            return "告诉 AI 你的安排（支持新增、修改、完成或删除作业与课表）..."
         case .scheduleFirst:
-            return "输入每周课程或作业安排，例如：每周六第2大节上创新课..."
+            return "输入新增或调整课表/作业的指令，例如：周六创业课换到十教201..."
         }
     }
 
@@ -146,7 +146,7 @@ struct AIPlanBarView: View {
                         .foregroundStyle(.primary)
                         .lineLimit(2)
                     Spacer(minLength: 4)
-                    if !receipt.scheduleNames.isEmpty {
+                    if receipt.hasScheduleChanges {
                         Button("看课表") {
                             coordinator.onOpenScheduleWindow?()
                         }

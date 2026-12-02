@@ -385,33 +385,40 @@ public final class HomeworkStore {
         var addedHomeworkIds: [UUID] = []
         var addedScheduleIds: [UUID] = []
         var addedCourseIds: [UUID] = []
+        var previousHomeworkSnapshots: [HomeworkItem] = []
+        var previousScheduleSnapshots: [ScheduleEntry] = []
         var homeworkTitles: [String] = []
         var scheduleNames: [String] = []
+        var updatedHomeworkTitles: [String] = []
+        var deletedHomeworkTitles: [String] = []
+        var updatedScheduleNames: [String] = []
+        var deletedScheduleNames: [String] = []
 
+        func resolveOrCreateCourse(_ resolution: AICourseResolution) -> UUID? {
+            switch resolution {
+            case let .matchedExact(id, _), let .fuzzySuggested(id, _, _):
+                return course(for: id) != nil ? id : nil
+            case let .createNew(name, colorHex):
+                let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !cleanName.isEmpty else { return nil }
+                if let existing = courses.first(where: { $0.name.caseInsensitiveCompare(cleanName) == .orderedSame }) {
+                    return existing.id
+                }
+                let newCourse = Course(name: cleanName, colorHex: colorHex, iconName: "book.closed.fill")
+                courses.append(newCourse)
+                addedCourseIds.append(newCourse.id)
+                return newCourse.id
+            case .unassigned:
+                return nil
+            }
+        }
+
+        // 1. Add new homework items
         for hw in draft.homework where hw.isSelected {
             let trimmedTitle = hw.title.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedTitle.isEmpty else { continue }
 
-            let resolvedCourseId: UUID?
-            switch hw.courseResolution {
-            case let .matchedExact(id, _), let .fuzzySuggested(id, _, _):
-                resolvedCourseId = course(for: id) != nil ? id : nil
-            case let .createNew(name, colorHex):
-                let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                if cleanName.isEmpty {
-                    resolvedCourseId = nil
-                } else if let existing = courses.first(where: { $0.name.caseInsensitiveCompare(cleanName) == .orderedSame }) {
-                    resolvedCourseId = existing.id
-                } else {
-                    let newCourse = Course(name: cleanName, colorHex: colorHex, iconName: "book.closed.fill")
-                    courses.append(newCourse)
-                    addedCourseIds.append(newCourse.id)
-                    resolvedCourseId = newCourse.id
-                }
-            case .unassigned:
-                resolvedCourseId = nil
-            }
-
+            let resolvedCourseId = resolveOrCreateCourse(hw.courseResolution)
             let subtasks = hw.subtasks
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
@@ -438,6 +445,7 @@ public final class HomeworkStore {
             showCompletedArchive = false
         }
 
+        // 2. Add new schedule entries
         for sc in draft.schedule where sc.isSelected {
             let cleanName = sc.courseName.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !cleanName.isEmpty else { continue }
@@ -453,7 +461,59 @@ public final class HomeworkStore {
             scheduleNames.append(entry.courseName)
         }
 
-        if !addedHomeworkIds.isEmpty || !addedScheduleIds.isEmpty || !addedCourseIds.isEmpty {
+        // 3. Apply updates / completions / deletions to existing homework
+        for hwUpdate in draft.homeworkUpdates where hwUpdate.isSelected {
+            guard let idx = items.firstIndex(where: { $0.id == hwUpdate.originalItem.id }) else { continue }
+            let snapshot = items[idx]
+            previousHomeworkSnapshots.append(snapshot)
+
+            switch hwUpdate.action {
+            case .delete:
+                items.remove(at: idx)
+                deletedHomeworkTitles.append(snapshot.title)
+                if selectedItemId == snapshot.id {
+                    selectedItemId = filteredActiveItems(now: now).first?.id
+                }
+            case .update, .complete, .reopen:
+                let resolvedCourseId = resolveOrCreateCourse(hwUpdate.updatedCourseResolution)
+                let updated = hwUpdate.resultingItem(resolvedCourseId: resolvedCourseId, now: now)
+                items[idx] = updated
+                updatedHomeworkTitles.append(updated.title)
+                if hwUpdate.action == .reopen {
+                    showCompletedArchive = false
+                }
+                if !updated.isCompleted {
+                    selectedItemId = updated.id
+                }
+            }
+        }
+
+        // 4. Apply updates / deletions to existing schedule entries
+        for scUpdate in draft.scheduleUpdates where scUpdate.isSelected {
+            guard let idx = scheduleEntries.firstIndex(where: { $0.id == scUpdate.originalEntry.id }) else { continue }
+            let snapshot = scheduleEntries[idx]
+            previousScheduleSnapshots.append(snapshot)
+
+            switch scUpdate.action {
+            case .delete:
+                scheduleEntries.remove(at: idx)
+                deletedScheduleNames.append(snapshot.courseName)
+            case .update:
+                var updated = scUpdate.toUpdatedEntry()
+                updated.courseId = courses.first(where: { $0.name.caseInsensitiveCompare(updated.courseName) == .orderedSame })?.id
+                    ?? snapshot.courseId
+                scheduleEntries[idx] = updated
+                updatedScheduleNames.append(updated.courseName)
+            }
+        }
+
+        let didMutate = !addedHomeworkIds.isEmpty
+            || !addedScheduleIds.isEmpty
+            || !addedCourseIds.isEmpty
+            || !previousHomeworkSnapshots.isEmpty
+            || !previousScheduleSnapshots.isEmpty
+
+        if didMutate {
             persistAndNotify()
         }
 
@@ -462,8 +522,14 @@ public final class HomeworkStore {
             addedHomeworkIds: addedHomeworkIds,
             addedScheduleIds: addedScheduleIds,
             addedCourseIds: addedCourseIds,
+            previousHomeworkSnapshots: previousHomeworkSnapshots,
+            previousScheduleSnapshots: previousScheduleSnapshots,
             homeworkTitles: homeworkTitles,
-            scheduleNames: scheduleNames
+            scheduleNames: scheduleNames,
+            updatedHomeworkTitles: updatedHomeworkTitles,
+            deletedHomeworkTitles: deletedHomeworkTitles,
+            updatedScheduleNames: updatedScheduleNames,
+            deletedScheduleNames: deletedScheduleNames
         )
     }
 
@@ -474,6 +540,23 @@ public final class HomeworkStore {
 
         items.removeAll { hwSet.contains($0.id) }
         scheduleEntries.removeAll { scSet.contains($0.id) }
+
+        // Restore pre-edit / pre-delete snapshots identically
+        for oldItem in receipt.previousHomeworkSnapshots {
+            if let idx = items.firstIndex(where: { $0.id == oldItem.id }) {
+                items[idx] = oldItem
+            } else {
+                items.append(oldItem)
+            }
+        }
+
+        for oldEntry in receipt.previousScheduleSnapshots {
+            if let idx = scheduleEntries.firstIndex(where: { $0.id == oldEntry.id }) {
+                scheduleEntries[idx] = oldEntry
+            } else {
+                scheduleEntries.append(oldEntry)
+            }
+        }
 
         for courseId in courseSet {
             // Only remove newly created course if user hasn't manually attached other items to it
