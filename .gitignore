@@ -1,6 +1,8 @@
 # Swift Package Manager & build artifacts
 .build/
 .build-bundle/
+.build-dmg/
+*.dmg
 .swiftpm/
 Packages/
 Package.resolved

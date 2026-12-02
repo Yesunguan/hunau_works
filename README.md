@@ -59,24 +59,40 @@
 
 ---
 
-## 环境要求与构建安装
+## 下载安装与编译构建
 
-- **系统要求**：macOS 26.0 或更高版本（支持 Apple Silicon）
-- **开发工具**：Swift 6.0+（仅需 Xcode Command Line Tools，无需完整 Xcode）
+- **系统与硬件要求**：**macOS 26.0（Tahoe）或更高版本** + **Apple Silicon（M 系列芯片）**
 
-### 1. 运行核心单元测试
+### 方式一：直接下载 DMG 安装包（推荐，无需安装 Xcode / CLT）
 
-```bash
-arch -arm64 swift run HunauWorksTestRunner
-```
+1. 前往本仓库右侧 [**Releases 最新版本**](https://github.com/Yesunguan/hunau_works/releases/latest) 下载 `hunau_works-v1.3.0-macOS-arm64.dmg`。
+2. 双击打开 `.dmg`，将 **「湘农作业.app」** 拖入 **「Applications（应用程序）」** 文件夹。
+3. **首次打开说明（必读）**：由于本开源软件使用本地临时签名、未进行付费 Apple Developer 公证，首次从浏览器下载后打开时若被 macOS Gatekeeper 提示“无法验证开发者 / 已损坏”，请任选其一放行（仅首次需要）：
+   - **图形界面**：尝试打开一次后点关闭 → 打开「**系统设置 → 隐私与安全性**」→ 下拉点击「**仍要打开**」。
+   - **终端一行命令**：
+     ```bash
+     xattr -cr /Applications/湘农作业.app
+     ```
 
-### 2. 编译打包并安装至 `/Applications/湘农作业.app`
+### 方式二：从源码编译（需要 Xcode Command Line Tools / Swift 6.0+）
 
-```bash
-./scripts/build_app.sh
-```
+1. **运行核心单元测试**：
 
-脚本会自动编译 Apple Silicon Release 二进制、生成 `AppIcon.icns`、组装 `.app` Bundle、执行本地签名并安装到 `/Applications/湘农作业.app`。
+   ```bash
+   arch -arm64 swift run HunauWorksTestRunner
+   ```
+
+2. **编译打包并安装至 `/Applications/湘农作业.app`**：
+
+   ```bash
+   ./scripts/build_app.sh
+   ```
+
+3. **仅本地生成 `.dmg` 安装包**（产物位于 `.build-dmg/`）：
+
+   ```bash
+   ./scripts/build_dmg.sh
+   ```
 
 ---
 
@@ -96,7 +112,8 @@ hunau_works/
 ├── Tests/HunauWorksCoreTests/                 # 原生自动化测试执行器
 ├── scripts/
 │   ├── generate_icon.swift                    # 圆形校徽 AppIcon.icns 生成器
-│   └── build_app.sh                           # Release 构建与 .app 打包安装脚本
+│   ├── build_app.sh                           # Release 构建与 .app 打包安装脚本
+│   └── build_dmg.sh                           # macOS arm64 .dmg 安装镜像打包与校验脚本
 └── docs/
     ├── ROADMAP.md                             # 未来多端与功能扩展构想（iPhone / EventKit / Windows）
     └── images/                                # 实机渲染预览截图
