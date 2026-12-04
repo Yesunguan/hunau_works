@@ -238,28 +238,50 @@ struct AIPlanReviewView: View {
             }
 
             if upd.action != .delete {
-                HStack(spacing: 10) {
-                    DatePicker(
-                        "",
-                        selection: hwUpd.updatedDueDate,
-                        displayedComponents: [.date, .hourAndMinute]
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        optionalDateControl(
+                            label: "开始时间：",
+                            date: Binding(
+                                get: { hwUpd.wrappedValue.updatedStartDate },
+                                set: { newVal in
+                                    hwUpd.wrappedValue.updatedStartDate = newVal
+                                    refreshHomeworkUpdateDateWarnings(hwUpd)
+                                }
+                            ),
+                            defaultDate: {
+                                let base = hwUpd.wrappedValue.updatedDueDate ?? Date()
+                                return base.addingTimeInterval(-3600)
+                            }
+                        )
+
+                        Spacer(minLength: 6)
+
+                        Picker("", selection: hwUpd.updatedPriority) {
+                            ForEach(HomeworkPriority.allCases, id: \.self) { p in
+                                Text("\(p.label)优先级").tag(p)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 98)
+                    }
+
+                    optionalDateControl(
+                        label: "截止时间：",
+                        date: Binding(
+                            get: { hwUpd.wrappedValue.updatedDueDate },
+                            set: { newVal in
+                                hwUpd.wrappedValue.updatedDueDate = newVal
+                                refreshHomeworkUpdateDateWarnings(hwUpd)
+                            }
+                        ),
+                        defaultDate: {
+                            if let s = hwUpd.wrappedValue.updatedStartDate {
+                                return s.addingTimeInterval(3600 * 2)
+                            }
+                            return QuickDateOption.tomorrow.resolveDate()
+                        }
                     )
-                    .labelsHidden()
-                    .onChange(of: hwUpd.wrappedValue.updatedDueDate) { _, newDate in
-                        if newDate >= Date() {
-                            hwUpd.wrappedValue.warnings.removeAll { $0.message.contains("早于当前时间") }
-                        }
-                    }
-
-                    Spacer()
-
-                    Picker("", selection: hwUpd.updatedPriority) {
-                        ForEach(HomeworkPriority.allCases, id: \.self) { p in
-                            Text("\(p.label)优先级").tag(p)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 98)
                 }
             }
 
@@ -530,28 +552,50 @@ struct AIPlanReviewView: View {
                 .fixedSize()
             }
 
-            HStack(spacing: 10) {
-                DatePicker(
-                    "",
-                    selection: hw.dueDate,
-                    displayedComponents: [.date, .hourAndMinute]
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    optionalDateControl(
+                        label: "开始时间：",
+                        date: Binding(
+                            get: { hw.wrappedValue.startDate },
+                            set: { newVal in
+                                hw.wrappedValue.startDate = newVal
+                                refreshHomeworkDateWarnings(hw)
+                            }
+                        ),
+                        defaultDate: {
+                            let base = hw.wrappedValue.dueDate ?? Date()
+                            return base.addingTimeInterval(-3600)
+                        }
+                    )
+
+                    Spacer(minLength: 6)
+
+                    Picker("", selection: hw.priority) {
+                        ForEach(HomeworkPriority.allCases, id: \.self) { p in
+                            Text("\(p.label)优先级").tag(p)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 98)
+                }
+
+                optionalDateControl(
+                    label: "截止时间：",
+                    date: Binding(
+                        get: { hw.wrappedValue.dueDate },
+                        set: { newVal in
+                            hw.wrappedValue.dueDate = newVal
+                            refreshHomeworkDateWarnings(hw)
+                        }
+                    ),
+                    defaultDate: {
+                        if let s = hw.wrappedValue.startDate {
+                            return s.addingTimeInterval(3600 * 2)
+                        }
+                        return QuickDateOption.tomorrow.resolveDate()
+                    }
                 )
-                .labelsHidden()
-                .onChange(of: hw.wrappedValue.dueDate) { _, newDate in
-                    if newDate >= Date() {
-                        hw.wrappedValue.warnings.removeAll { $0.message.contains("早于当前时间") }
-                    }
-                }
-
-                Spacer()
-
-                Picker("", selection: hw.priority) {
-                    ForEach(HomeworkPriority.allCases, id: \.self) { p in
-                        Text("\(p.label)优先级").tag(p)
-                    }
-                }
-                .labelsHidden()
-                .frame(width: 98)
             }
 
             if !item.subtasks.isEmpty {
@@ -920,6 +964,72 @@ struct AIPlanReviewView: View {
             )
         }
         scUpd.wrappedValue.warnings = preserved
+    }
+
+    @ViewBuilder
+    private func optionalDateControl(
+        label: String,
+        date: Binding<Date?>,
+        defaultDate: @escaping () -> Date
+    ) -> some View {
+        HStack(spacing: 6) {
+            Text(label)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+            if let current = date.wrappedValue {
+                DatePicker(
+                    "",
+                    selection: Binding(
+                        get: { current },
+                        set: { date.wrappedValue = $0 }
+                    ),
+                    displayedComponents: [.date, .hourAndMinute]
+                )
+                .labelsHidden()
+                Button("清除") {
+                    date.wrappedValue = nil
+                }
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .buttonStyle(.plain)
+            } else {
+                Text("未设置")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+                Button("设置") {
+                    date.wrappedValue = defaultDate()
+                }
+                .font(.system(size: 10.5, weight: .medium))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
+                .glassEffect(.regular.interactive(), in: .capsule)
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func refreshHomeworkDateWarnings(_ hw: Binding<AIHomeworkDraft>) {
+        let draftItem = hw.wrappedValue
+        if let target = draftItem.dueDate ?? draftItem.startDate, target >= Date() {
+            hw.wrappedValue.warnings.removeAll { $0.message.contains("早于当前时间") }
+        }
+        if let s = draftItem.startDate, let d = draftItem.dueDate, d >= s {
+            hw.wrappedValue.warnings.removeAll { $0.message.contains("早于开始时间") }
+        } else if draftItem.startDate == nil || draftItem.dueDate == nil {
+            hw.wrappedValue.warnings.removeAll { $0.message.contains("早于开始时间") }
+        }
+    }
+
+    private func refreshHomeworkUpdateDateWarnings(_ hwUpd: Binding<AIHomeworkUpdateDraft>) {
+        let draftItem = hwUpd.wrappedValue
+        if let target = draftItem.updatedDueDate ?? draftItem.updatedStartDate, target >= Date() {
+            hwUpd.wrappedValue.warnings.removeAll { $0.message.contains("早于当前时间") }
+        }
+        if let s = draftItem.updatedStartDate, let d = draftItem.updatedDueDate, d >= s {
+            hwUpd.wrappedValue.warnings.removeAll { $0.message.contains("早于开始时间") }
+        } else if draftItem.updatedStartDate == nil || draftItem.updatedDueDate == nil {
+            hwUpd.wrappedValue.warnings.removeAll { $0.message.contains("早于开始时间") }
+        }
     }
 
     private func convertNewHomeworkToUpdate(draftId: UUID, existing: HomeworkItem) {

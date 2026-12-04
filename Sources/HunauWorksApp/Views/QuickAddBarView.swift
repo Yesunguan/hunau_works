@@ -10,6 +10,9 @@ struct QuickAddBarView: View {
     @State private var selectedQuickDate: QuickDateOption = .tomorrow
     @State private var useCustomDate: Bool = false
     @State private var customDate: Date = QuickDateOption.tomorrow.resolveDate()
+    @State private var hasStartDate: Bool = false
+    @State private var customStartDate: Date = Date()
+    @State private var hasDueDate: Bool = true
     @State private var priority: HomeworkPriority = .medium
     @State private var showDatePopover: Bool = false
 
@@ -17,8 +20,13 @@ struct QuickAddBarView: View {
         selectedCourseId ?? store.selectedCourseId ?? store.courses.first?.id
     }
 
-    private var effectiveDueDate: Date {
-        useCustomDate ? customDate : selectedQuickDate.resolveDate()
+    private var effectiveStartDate: Date? {
+        hasStartDate ? customStartDate : nil
+    }
+
+    private var effectiveDueDate: Date? {
+        guard hasDueDate else { return nil }
+        return useCustomDate ? customDate : selectedQuickDate.resolveDate()
     }
 
     var body: some View {
@@ -105,37 +113,100 @@ struct QuickAddBarView: View {
                             HStack(spacing: 3) {
                                 Image(systemName: "calendar")
                                     .font(.system(size: 10))
-                                if useCustomDate {
-                                    Text(UrgencyCalculator.dueDateFormatted(customDate))
+                                if hasStartDate || !hasDueDate || useCustomDate {
+                                    Text(customDateBadgeLabel)
                                         .font(.system(size: 10.5, weight: .semibold))
                                 }
                             }
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
                             .glassEffect(
-                                useCustomDate ? .regular.tint(.accentColor.opacity(0.45)).interactive() : .regular.interactive(),
+                                (hasStartDate || !hasDueDate || useCustomDate) ? .regular.tint(.accentColor.opacity(0.45)).interactive() : .regular.interactive(),
                                 in: .capsule
                             )
                         }
                         .buttonStyle(.plain)
+                        .onChange(of: selectedQuickDate) { _, _ in
+                            hasDueDate = true
+                        }
                         .popover(isPresented: $showDatePopover, arrowEdge: .top) {
                             VStack(alignment: .leading, spacing: 10) {
-                                Text("自定义截止时间")
-                                    .font(.headline)
-                                DatePicker(
-                                    "",
-                                    selection: $customDate,
-                                    displayedComponents: [.date, .hourAndMinute]
-                                )
-                                .labelsHidden()
-                                .datePickerStyle(.graphical)
-                                .onChange(of: customDate) { _, _ in
-                                    useCustomDate = true
+                                HStack {
+                                    Text("开始时间")
+                                        .font(.headline)
+                                    Spacer()
+                                    if hasStartDate {
+                                        Button("清除") {
+                                            hasStartDate = false
+                                        }
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(.secondary)
+                                        .buttonStyle(.plain)
+                                    } else {
+                                        Button("设置开始") {
+                                            customStartDate = Date()
+                                            hasStartDate = true
+                                        }
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .buttonStyle(.bordered)
+                                    }
                                 }
+                                if hasStartDate {
+                                    DatePicker(
+                                        "",
+                                        selection: $customStartDate,
+                                        displayedComponents: [.date, .hourAndMinute]
+                                    )
+                                    .labelsHidden()
+                                } else {
+                                    Text("开始时间：未设置")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(.secondary)
+                                }
+
+                                Divider()
+
+                                HStack {
+                                    Text("截止时间")
+                                        .font(.headline)
+                                    Spacer()
+                                    if hasDueDate {
+                                        Button("无截止") {
+                                            hasDueDate = false
+                                            useCustomDate = false
+                                        }
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(.secondary)
+                                        .buttonStyle(.plain)
+                                    } else {
+                                        Button("设置截止") {
+                                            hasDueDate = true
+                                        }
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .buttonStyle(.bordered)
+                                    }
+                                }
+                                if hasDueDate {
+                                    DatePicker(
+                                        "",
+                                        selection: $customDate,
+                                        displayedComponents: [.date, .hourAndMinute]
+                                    )
+                                    .labelsHidden()
+                                    .datePickerStyle(.graphical)
+                                    .onChange(of: customDate) { _, _ in
+                                        hasDueDate = true
+                                        useCustomDate = true
+                                    }
+                                } else {
+                                    Text("截止时间：未设置")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(.secondary)
+                                }
+
                                 HStack {
                                     Spacer()
                                     Button("确定") {
-                                        useCustomDate = true
                                         showDatePopover = false
                                     }
                                     .buttonStyle(.borderedProminent)
@@ -171,6 +242,19 @@ struct QuickAddBarView: View {
         }
     }
 
+    private var customDateBadgeLabel: String {
+        if !hasDueDate && hasStartDate {
+            return "起 \(UrgencyCalculator.dueDateFormatted(customStartDate))"
+        }
+        if !hasDueDate {
+            return "无截止"
+        }
+        if hasStartDate {
+            return useCustomDate ? "起·\(UrgencyCalculator.dueDateFormatted(customDate))" : "有开始"
+        }
+        return UrgencyCalculator.dueDateFormatted(customDate)
+    }
+
     private func submit() {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -178,6 +262,7 @@ struct QuickAddBarView: View {
             store.addHomework(
                 title: trimmed,
                 courseId: effectiveCourseId,
+                startDate: effectiveStartDate,
                 dueDate: effectiveDueDate,
                 priority: priority
             )
@@ -185,6 +270,8 @@ struct QuickAddBarView: View {
         }
         title = ""
         useCustomDate = false
+        hasStartDate = false
+        hasDueDate = true
     }
 }
 

@@ -163,9 +163,9 @@ enum HunauWorksTestRunner {
             try assertEqual(store.item(for: added.id)?.attachments.count, 1)
 
             // Postpone by 1 day
-            let beforeDue = try unwrap(store.item(for: added.id)).dueDate
+            let beforeDue = try unwrap(try unwrap(store.item(for: added.id)).dueDate)
             store.postponeHomework(id: added.id, byDays: 1)
-            let afterDue = try unwrap(store.item(for: added.id)).dueDate
+            let afterDue = try unwrap(try unwrap(store.item(for: added.id)).dueDate)
             try assertTrue(afterDue > beforeDue, "postponed dueDate should advance")
 
             // Complete & undo
@@ -1074,7 +1074,8 @@ enum HunauWorksTestRunner {
             try assertEqual(modifiedHW1.subtasks.count, 3)
             try assertEqual(modifiedHW1.subtasks[0].isCompleted, true)
             try assertEqual(modifiedHW1.subtasks[2].title, "提交 PDF")
-            try assertTrue(modifiedHW1.dueDate > hwDue, "postponeDays should move dueDate forward")
+            let modifiedDue = try unwrap(modifiedHW1.dueDate)
+            try assertTrue(modifiedDue > hwDue, "postponeDays should move dueDate forward")
 
             let modifiedSC1 = try unwrap(store.scheduleEntry(for: sc1.id))
             try assertEqual(modifiedSC1.location, "十一教南 305")
@@ -1296,6 +1297,186 @@ enum HunauWorksTestRunner {
             try assertEqual(resolvedMismatch.homeworkUpdates.first?.originalItem.id, manualEvent.id)
             try assertTrue(resolvedMismatch.hasAnyWarning, "hallucinated ref cross-check mismatch must warn")
             try assertEqual(resolvedMismatch.homeworkUpdates.first?.updatedCustomReminderMinutes, [])
+        }
+
+        run("Optional Start & Due Times, Display Formatting, AI Start/Due Parsing & Legacy Decode") {
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = try unwrap(TimeZone(secondsFromGMT: 8 * 3600))
+            let baseNow = try unwrap(cal.date(from: DateComponents(year: 2026, month: 12, day: 4, hour: 12, minute: 0)))
+
+            // 1. Display text & start-only / unset urgency & reminders
+            try assertEqual(UrgencyCalculator.timeDisplayText(nil, now: baseNow, calendar: cal), "未设置")
+
+            let startOnlyDate = try unwrap(cal.date(byAdding: .hour, value: 3, to: baseNow))
+            let startOnlyItem = HomeworkItem(
+                title: "志愿者培训",
+                startDate: startOnlyDate,
+                dueDate: nil,
+                customReminderMinutes: [30]
+            )
+            try assertEqual(startOnlyItem.effectiveTargetDate, startOnlyDate)
+            let startCountdown = UrgencyCalculator.countdownText(for: startOnlyItem, now: baseNow)
+            try assertTrue(startCountdown.hasPrefix("距开始"), "expected 距开始 prefix, got \(startCountdown)")
+
+            let reminderSettings = AppSettings(
+                notificationsEnabled: true,
+                notificationsMuted: false,
+                defaultReminderMinutes: [60]
+            )
+            let startOnlyReminders = ReminderScheduler.plannedReminders(
+                items: [startOnlyItem],
+                courses: [],
+                settings: reminderSettings,
+                now: baseNow
+            )
+            try assertEqual(startOnlyReminders.count, 1)
+            try assertTrue(startOnlyReminders[0].body.contains("距离开始"), "expected 距离开始 body, got \(startOnlyReminders[0].body)")
+
+            let unsetItem = HomeworkItem(title: "长期开放练习", startDate: nil, dueDate: nil)
+            try assertEqual(unsetItem.effectiveTargetDate, nil)
+            try assertEqual(UrgencyCalculator.bucket(for: unsetItem, now: baseNow, calendar: cal), .later)
+            try assertEqual(UrgencyCalculator.urgency(for: unsetItem, now: baseNow), .comfortable)
+            try assertEqual(UrgencyCalculator.countdownText(for: unsetItem, now: baseNow), "未设时间")
+            try assertTrue(
+                ReminderScheduler.plannedReminders(items: [unsetItem], courses: [], settings: reminderSettings, now: baseNow).isEmpty,
+                "item without start or due should produce no reminders"
+            )
+
+            // 2. Legacy HomeworkItem JSON without startDate decodes cleanly
+            let legacyJSON = """
+            {
+              "id": "11111111-1111-1111-1111-111111111111",
+              "title": "旧版数据作业",
+              "dueDate": 818164800,
+              "priority": 1,
+              "isCompleted": false,
+              "notes": "",
+              "subtasks": [],
+              "attachments": [],
+              "createdAt": 818160000
+            }
+            """
+            let decodedLegacy = try JSONDecoder().decode(HomeworkItem.self, from: Data(legacyJSON.utf8))
+            try assertEqual(decodedLegacy.startDate, nil)
+            try assertTrue(decodedLegacy.dueDate != nil, "legacy item dueDate should remain decoded")
+
+            // 3. AI Validator parses start + due, start-only, reversed time warning, and clearStart/clearDue
+            let tempDir = try makeTempDir()
+            defer { try? FileManager.default.removeItem(at: tempDir) }
+            let store = HomeworkStore(persistence: PersistenceService(fileURL: tempDir.appendingPathComponent("start_due.json")), now: baseNow)
+            store.clearSampleItems()
+            let course = try unwrap(store.courses.first)
+            let existingDue = try unwrap(cal.date(from: DateComponents(year: 2026, month: 12, day: 8, hour: 23, minute: 59)))
+            let existing = try unwrap(
+                store.addHomework(
+                    title: "暖冬计划",
+                    courseId: course.id,
+                    startDate: nil,
+                    dueDate: existingDue,
+                    now: baseNow
+                )
+            )
+
+            let prompts = AIPlanPromptBuilder.build(
+                userInput: "明天15:30到18:30参加暖冬计划，新增高数复习12月6日9点开始不设截止",
+                courses: store.courses,
+                existingItems: store.items,
+                existingSchedule: [],
+                scheduleSettings: store.scheduleSettings,
+                now: baseNow,
+                calendar: cal
+            )
+            try assertTrue(prompts.userPrompt.contains("开始：未设置"), "prompt context must surface 开始：未设置")
+            try assertTrue(prompts.userPrompt.contains("截止："), "prompt context must surface 截止：")
+
+            let aiJSON = """
+            {
+              "homework": [
+                {
+                  "title": "高数复习（不设截止）",
+                  "course": "高等数学",
+                  "start": "2026-12-06 09:00",
+                  "due": null,
+                  "priority": "medium"
+                },
+                {
+                  "title": "起止倒置测试",
+                  "course": "高等数学",
+                  "start": "2026-12-05 18:00",
+                  "due": "2026-12-05 15:00",
+                  "priority": "low"
+                }
+              ],
+              "homeworkUpdates": [
+                {
+                  "ref": "H1",
+                  "action": "update",
+                  "start": "2026-12-05 15:30",
+                  "due": "2026-12-05 18:30",
+                  "reason": "补全活动起止时间"
+                }
+              ]
+            }
+            """
+            let validated = try AIPlanValidator.validate(
+                rawJSON: aiJSON,
+                originalInput: "test",
+                courses: store.courses,
+                existingItems: store.items,
+                existingSchedule: [],
+                scheduleSettings: store.scheduleSettings,
+                referenceIndex: prompts.referenceIndex,
+                now: baseNow,
+                calendar: cal
+            )
+            try assertEqual(validated.homework.count, 2)
+            let hwStartOnly = validated.homework[0]
+            try assertEqual(hwStartOnly.startDate, cal.date(from: DateComponents(year: 2026, month: 12, day: 6, hour: 9, minute: 0)))
+            try assertEqual(hwStartOnly.dueDate, nil)
+
+            let hwReversed = validated.homework[1]
+            try assertTrue(hwReversed.warnings.contains { $0.message.contains("早于开始时间") }, "reversed start/due must emit warning")
+
+            let upd = try unwrap(validated.homeworkUpdates.first)
+            try assertEqual(upd.updatedStartDate, cal.date(from: DateComponents(year: 2026, month: 12, day: 5, hour: 15, minute: 30)))
+            try assertEqual(upd.updatedDueDate, cal.date(from: DateComponents(year: 2026, month: 12, day: 5, hour: 18, minute: 30)))
+            let summaryText = upd.changeSummaryLines(courses: store.courses).joined(separator: " | ")
+            try assertTrue(summaryText.contains("开始时间"), "expected 开始时间 in summary, got \(summaryText)")
+            try assertTrue(summaryText.contains("截止时间"), "expected 截止时间 in summary, got \(summaryText)")
+
+            let clearDueJSON = """
+            {
+              "homeworkUpdates": [
+                {
+                  "ref": "H1",
+                  "action": "update",
+                  "start": "2026-12-05 15:30",
+                  "clearDue": true,
+                  "reason": "改为只保留开始时间"
+                }
+              ]
+            }
+            """
+            let clearedDraft = try AIPlanValidator.validate(
+                rawJSON: clearDueJSON,
+                originalInput: "clear due",
+                courses: store.courses,
+                existingItems: store.items,
+                existingSchedule: [],
+                scheduleSettings: store.scheduleSettings,
+                referenceIndex: prompts.referenceIndex,
+                now: baseNow,
+                calendar: cal
+            )
+            let clearReceipt = store.applyAIPlanDraft(clearedDraft, now: baseNow)
+            let updatedExisting = try unwrap(store.item(for: existing.id))
+            try assertEqual(updatedExisting.startDate, cal.date(from: DateComponents(year: 2026, month: 12, day: 5, hour: 15, minute: 30)))
+            try assertEqual(updatedExisting.dueDate, nil)
+
+            store.undoAIPlanApply(clearReceipt)
+            let undoneExisting = try unwrap(store.item(for: existing.id))
+            try assertEqual(undoneExisting.startDate, nil)
+            try assertEqual(undoneExisting.dueDate, existingDue)
         }
 
         print("Test Summary: \(counter.passed) passed, \(counter.failed) failed.")

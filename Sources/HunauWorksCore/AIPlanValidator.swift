@@ -146,9 +146,24 @@ public enum AIPlanValidator {
                 droppedNotes.append("第 \(idx + 1) 条识别出的作业缺少标题，已跳过")
                 continue
             }
-            guard let dueStr = raw.due, let dueDate = parseLocalDate(dueStr, calendar: calendar) else {
-                droppedNotes.append("作业「\(title)」的截止日期格式无法识别（\(raw.due ?? "空")），已跳过")
-                continue
+
+            var startDate: Date? = nil
+            if let startStr = raw.start, !startStr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                guard let parsedStart = parseLocalDate(startStr, calendar: calendar) else {
+                    droppedNotes.append("作业「\(title)」的开始时间格式无法识别（\(startStr)），已跳过")
+                    continue
+                }
+                startDate = parsedStart
+            }
+
+            var dueDate: Date? = nil
+            if let dueStr = raw.due, !dueStr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               dueStr.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "null" {
+                guard let parsedDue = parseLocalDate(dueStr, calendar: calendar) else {
+                    droppedNotes.append("作业「\(title)」的截止时间格式无法识别（\(dueStr)），已跳过")
+                    continue
+                }
+                dueDate = parsedDue
             }
 
             var warnings: [AIPlanWarning] = []
@@ -173,10 +188,19 @@ public enum AIPlanValidator {
                 break
             }
 
-            if dueDate < now {
+            if let s = startDate, let d = dueDate, d < s {
                 warnings.append(
                     AIPlanWarning(
-                        message: "截止时间早于当前时间（已逾期），请确认日期",
+                        message: "截止时间早于开始时间，请检查时间设置",
+                        isBlockingByDefault: false
+                    )
+                )
+            }
+
+            if let target = dueDate ?? startDate, target < now {
+                warnings.append(
+                    AIPlanWarning(
+                        message: "时间早于当前时间（已逾期），请确认日期",
                         isBlockingByDefault: false
                     )
                 )
@@ -197,20 +221,31 @@ public enum AIPlanValidator {
 
             let exactSameDayDup = existingItems.first { item in
                 guard !item.isCompleted else { return false }
-                return normalizeComparisonText(item.title) == normalizedTitle
-                    && calendar.isDate(item.dueDate, inSameDayAs: dueDate)
+                guard normalizeComparisonText(item.title) == normalizedTitle else { return false }
+                switch (item.effectiveTargetDate, dueDate ?? startDate) {
+                case let (a?, b?):
+                    return calendar.isDate(a, inSameDayAs: b)
+                case (nil, nil):
+                    return true
+                default:
+                    return false
+                }
             }
             if let dup = exactSameDayDup {
                 matchedSimilarItem = dup
                 warnings.append(
                     AIPlanWarning(
-                        message: "与已有待办「\(dup.title)」同一天截止且标题相同，疑似重复",
+                        message: "与已有待办「\(dup.title)」同一天且标题相同，疑似重复",
                         isBlockingByDefault: true
                     )
                 )
             } else if let batchDup = hwDrafts.first(where: {
-                normalizeComparisonText($0.title) == normalizedTitle
-                    && calendar.isDate($0.dueDate, inSameDayAs: dueDate)
+                guard normalizeComparisonText($0.title) == normalizedTitle else { return false }
+                switch ($0.dueDate ?? $0.startDate, dueDate ?? startDate) {
+                case let (a?, b?): return calendar.isDate(a, inSameDayAs: b)
+                case (nil, nil): return true
+                default: return false
+                }
             }) {
                 warnings.append(
                     AIPlanWarning(
@@ -243,6 +278,7 @@ public enum AIPlanValidator {
                     isSelected: defaultSelected,
                     title: title,
                     courseResolution: resolution,
+                    startDate: startDate,
                     dueDate: dueDate,
                     priority: priority,
                     subtasks: cleanSubtasks,
@@ -473,10 +509,43 @@ public enum AIPlanValidator {
                 nextCourseResolution = .unassigned
             }
 
+            var nextStartDate = original.startDate
+            var didExplicitlyChangeStart = false
+            if raw.clearStart == true {
+                nextStartDate = nil
+                didExplicitlyChangeStart = true
+            } else if let startStr = raw.start,
+                      !startStr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      startStr.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "null" {
+                if let parsedStart = parseLocalDate(startStr, calendar: calendar) {
+                    nextStartDate = parsedStart
+                    didExplicitlyChangeStart = true
+                } else {
+                    warnings.append(
+                        AIPlanWarning(
+                            message: "新开始时间格式（\(startStr)）无法识别，暂保留原开始时间",
+                            isBlockingByDefault: false
+                        )
+                    )
+                }
+            } else if let postponeDays = raw.postponeDays, postponeDays != 0, let origStart = original.startDate {
+                if let shifted = calendar.date(byAdding: .day, value: postponeDays, to: origStart) {
+                    nextStartDate = shifted
+                    didExplicitlyChangeStart = true
+                }
+            }
+
             var nextDueDate = original.dueDate
-            if let dueStr = raw.due, !dueStr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            var didExplicitlyChangeDue = false
+            if raw.clearDue == true {
+                nextDueDate = nil
+                didExplicitlyChangeDue = true
+            } else if let dueStr = raw.due,
+                      !dueStr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      dueStr.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "null" {
                 if let parsedDue = parseLocalDate(dueStr, calendar: calendar) {
                     nextDueDate = parsedDue
+                    didExplicitlyChangeDue = true
                 } else {
                     warnings.append(
                         AIPlanWarning(
@@ -485,16 +554,29 @@ public enum AIPlanValidator {
                         )
                     )
                 }
-            } else if let postponeDays = raw.postponeDays, postponeDays != 0 {
-                if let shifted = calendar.date(byAdding: .day, value: postponeDays, to: original.dueDate) {
+            } else if let postponeDays = raw.postponeDays, postponeDays != 0, let origDue = original.dueDate {
+                if let shifted = calendar.date(byAdding: .day, value: postponeDays, to: origDue) {
                     nextDueDate = shifted
+                    didExplicitlyChangeDue = true
                 }
             }
 
-            if action == .update && nextDueDate != original.dueDate && nextDueDate < now {
+            if let s = nextStartDate, let d = nextDueDate, d < s {
                 warnings.append(
                     AIPlanWarning(
-                        message: "调整后的截止时间早于当前时间，请确认",
+                        message: "调整后的截止时间早于开始时间，请确认",
+                        isBlockingByDefault: false
+                    )
+                )
+            }
+
+            if action == .update,
+               let newTarget = nextDueDate ?? nextStartDate,
+               newTarget != original.effectiveTargetDate,
+               newTarget < now {
+                warnings.append(
+                    AIPlanWarning(
+                        message: "调整后的时间早于当前时间，请确认",
                         isBlockingByDefault: false
                     )
                 )
@@ -530,7 +612,10 @@ public enum AIPlanValidator {
                     action: action,
                     updatedTitle: nextTitle,
                     updatedCourseResolution: nextCourseResolution,
+                    updatedStartDate: nextStartDate,
+                    didExplicitlySetStartDate: didExplicitlyChangeStart,
                     updatedDueDate: nextDueDate,
+                    didExplicitlySetDueDate: didExplicitlyChangeDue,
                     updatedPriority: nextPriority,
                     updatedNotes: nextNotes,
                     addedSubtasks: addSubtasks,

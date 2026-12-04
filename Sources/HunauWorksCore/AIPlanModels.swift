@@ -10,6 +10,7 @@ public enum AIPlanFocusHint: String, Sendable {
 public struct AIRawHomeworkItem: Codable, Equatable, Sendable {
     public var title: String?
     public var course: String?
+    public var start: String?
     public var due: String?
     public var priority: String?
     public var subtasks: [String]
@@ -20,6 +21,7 @@ public struct AIRawHomeworkItem: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case title
         case course
+        case start
         case due
         case priority
         case subtasks
@@ -31,6 +33,7 @@ public struct AIRawHomeworkItem: Codable, Equatable, Sendable {
     public init(
         title: String? = nil,
         course: String? = nil,
+        start: String? = nil,
         due: String? = nil,
         priority: String? = nil,
         subtasks: [String] = [],
@@ -40,6 +43,7 @@ public struct AIRawHomeworkItem: Codable, Equatable, Sendable {
     ) {
         self.title = title
         self.course = course
+        self.start = start
         self.due = due
         self.priority = priority
         self.subtasks = subtasks
@@ -52,6 +56,7 @@ public struct AIRawHomeworkItem: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.title = try c.decodeIfPresent(String.self, forKey: .title)
         self.course = try c.decodeIfPresent(String.self, forKey: .course)
+        self.start = try c.decodeIfPresent(String.self, forKey: .start)
         self.due = try c.decodeIfPresent(String.self, forKey: .due)
         self.priority = try c.decodeIfPresent(String.self, forKey: .priority)
         self.subtasks = try c.decodeIfPresent([String].self, forKey: .subtasks) ?? []
@@ -131,7 +136,10 @@ public struct AIRawHomeworkUpdate: Codable, Equatable, Sendable {
     public var action: String?
     public var title: String?
     public var course: String?
+    public var start: String?
+    public var clearStart: Bool?
     public var due: String?
+    public var clearDue: Bool?
     public var postponeDays: Int?
     public var priority: String?
     public var notes: String?
@@ -148,7 +156,10 @@ public struct AIRawHomeworkUpdate: Codable, Equatable, Sendable {
         case action
         case title
         case course
+        case start
+        case clearStart
         case due
+        case clearDue
         case postponeDays
         case priority
         case notes
@@ -166,7 +177,10 @@ public struct AIRawHomeworkUpdate: Codable, Equatable, Sendable {
         action: String? = nil,
         title: String? = nil,
         course: String? = nil,
+        start: String? = nil,
+        clearStart: Bool? = nil,
         due: String? = nil,
+        clearDue: Bool? = nil,
         postponeDays: Int? = nil,
         priority: String? = nil,
         notes: String? = nil,
@@ -182,7 +196,10 @@ public struct AIRawHomeworkUpdate: Codable, Equatable, Sendable {
         self.action = action
         self.title = title
         self.course = course
+        self.start = start
+        self.clearStart = clearStart
         self.due = due
+        self.clearDue = clearDue
         self.postponeDays = postponeDays
         self.priority = priority
         self.notes = notes
@@ -201,7 +218,10 @@ public struct AIRawHomeworkUpdate: Codable, Equatable, Sendable {
         self.action = try c.decodeIfPresent(String.self, forKey: .action)
         self.title = try c.decodeIfPresent(String.self, forKey: .title)
         self.course = try c.decodeIfPresent(String.self, forKey: .course)
+        self.start = try c.decodeIfPresent(String.self, forKey: .start)
+        self.clearStart = try c.decodeIfPresent(Bool.self, forKey: .clearStart)
         self.due = try c.decodeIfPresent(String.self, forKey: .due)
+        self.clearDue = try c.decodeIfPresent(Bool.self, forKey: .clearDue)
         self.postponeDays = try c.decodeIfPresent(Int.self, forKey: .postponeDays)
         self.priority = try c.decodeIfPresent(String.self, forKey: .priority)
         self.notes = try c.decodeIfPresent(String.self, forKey: .notes)
@@ -401,7 +421,8 @@ public struct AIHomeworkDraft: Identifiable, Equatable, Sendable {
     public var isSelected: Bool
     public var title: String
     public var courseResolution: AICourseResolution
-    public var dueDate: Date
+    public var startDate: Date?
+    public var dueDate: Date?
     public var priority: HomeworkPriority
     public var subtasks: [String]
     public var notes: String
@@ -414,7 +435,8 @@ public struct AIHomeworkDraft: Identifiable, Equatable, Sendable {
         isSelected: Bool = true,
         title: String,
         courseResolution: AICourseResolution = .unassigned,
-        dueDate: Date,
+        startDate: Date? = nil,
+        dueDate: Date? = nil,
         priority: HomeworkPriority = .medium,
         subtasks: [String] = [],
         notes: String = "",
@@ -426,6 +448,7 @@ public struct AIHomeworkDraft: Identifiable, Equatable, Sendable {
         self.isSelected = isSelected
         self.title = title
         self.courseResolution = courseResolution
+        self.startDate = startDate
         self.dueDate = dueDate
         self.priority = priority
         self.subtasks = subtasks
@@ -466,7 +489,8 @@ public struct AIHomeworkDraft: Identifiable, Equatable, Sendable {
             action: .update,
             updatedTitle: title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? existing.title : title,
             updatedCourseResolution: resolvedCourse,
-            updatedDueDate: dueDate,
+            updatedStartDate: startDate ?? existing.startDate,
+            updatedDueDate: dueDate ?? existing.dueDate,
             updatedPriority: priority,
             updatedNotes: mergedNotes,
             addedSubtasks: subtasks,
@@ -588,7 +612,8 @@ public struct AIHomeworkUpdateDraft: Identifiable, Equatable, Sendable {
     public var action: AIHomeworkAction
     public var updatedTitle: String
     public var updatedCourseResolution: AICourseResolution
-    public var updatedDueDate: Date
+    public var updatedStartDate: Date?
+    public var updatedDueDate: Date?
     public var updatedPriority: HomeworkPriority
     public var updatedNotes: String
     public var addedSubtasks: [String]
@@ -605,7 +630,10 @@ public struct AIHomeworkUpdateDraft: Identifiable, Equatable, Sendable {
         action: AIHomeworkAction,
         updatedTitle: String? = nil,
         updatedCourseResolution: AICourseResolution,
+        updatedStartDate: Date? = nil,
+        didExplicitlySetStartDate: Bool = false,
         updatedDueDate: Date? = nil,
+        didExplicitlySetDueDate: Bool = false,
         updatedPriority: HomeworkPriority? = nil,
         updatedNotes: String? = nil,
         addedSubtasks: [String] = [],
@@ -621,7 +649,8 @@ public struct AIHomeworkUpdateDraft: Identifiable, Equatable, Sendable {
         self.action = action
         self.updatedTitle = updatedTitle ?? originalItem.title
         self.updatedCourseResolution = updatedCourseResolution
-        self.updatedDueDate = updatedDueDate ?? originalItem.dueDate
+        self.updatedStartDate = didExplicitlySetStartDate ? updatedStartDate : (updatedStartDate ?? originalItem.startDate)
+        self.updatedDueDate = didExplicitlySetDueDate ? updatedDueDate : (updatedDueDate ?? originalItem.dueDate)
         self.updatedPriority = updatedPriority ?? originalItem.priority
         self.updatedNotes = updatedNotes ?? originalItem.notes
         self.addedSubtasks = addedSubtasks
@@ -638,6 +667,7 @@ public struct AIHomeworkUpdateDraft: Identifiable, Equatable, Sendable {
         next.title = updatedTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         if next.title.isEmpty { next.title = originalItem.title }
         next.courseId = resolvedCourseId
+        next.startDate = updatedStartDate
         next.dueDate = updatedDueDate
         next.priority = updatedPriority
         next.notes = updatedNotes.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -686,7 +716,7 @@ public struct AIHomeworkUpdateDraft: Identifiable, Equatable, Sendable {
 
     public func changeSummaryLines(courses: [Course]) -> [String] {
         if action == .delete {
-            return ["删除已有作业（原截止 \(UrgencyCalculator.dueDateFormatted(originalItem.dueDate))）"]
+            return ["删除已有作业（开始：\(UrgencyCalculator.timeDisplayText(originalItem.startDate)) · 截止：\(UrgencyCalculator.timeDisplayText(originalItem.dueDate))）"]
         }
         var lines: [String] = []
         if action == .complete && !originalItem.isCompleted {
@@ -711,8 +741,25 @@ public struct AIHomeworkUpdateDraft: Identifiable, Equatable, Sendable {
         }() {
             lines.append("科目：\(origCourseName) → \(newCourseName)")
         }
-        if abs(updatedDueDate.timeIntervalSince(originalItem.dueDate)) >= 60 {
-            lines.append("截止：\(UrgencyCalculator.dueDateFormatted(originalItem.dueDate)) → \(UrgencyCalculator.dueDateFormatted(updatedDueDate))")
+        let startChanged: Bool = {
+            switch (originalItem.startDate, updatedStartDate) {
+            case (nil, nil): return false
+            case let (a?, b?): return abs(a.timeIntervalSince(b)) >= 60
+            default: return true
+            }
+        }()
+        if startChanged {
+            lines.append("开始时间：\(UrgencyCalculator.timeDisplayText(originalItem.startDate)) → \(UrgencyCalculator.timeDisplayText(updatedStartDate))")
+        }
+        let dueChanged: Bool = {
+            switch (originalItem.dueDate, updatedDueDate) {
+            case (nil, nil): return false
+            case let (a?, b?): return abs(a.timeIntervalSince(b)) >= 60
+            default: return true
+            }
+        }()
+        if dueChanged {
+            lines.append("截止时间：\(UrgencyCalculator.timeDisplayText(originalItem.dueDate)) → \(UrgencyCalculator.timeDisplayText(updatedDueDate))")
         }
         if updatedPriority != originalItem.priority {
             lines.append("优先级：\(originalItem.priority.label) → \(updatedPriority.label)")

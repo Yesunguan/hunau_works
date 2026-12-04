@@ -95,10 +95,12 @@ public final class HomeworkStore {
         }
 
         return filtered.sorted { lhs, rhs in
+            let lhsTarget = lhs.effectiveTargetDate ?? .distantFuture
+            let rhsTarget = rhs.effectiveTargetDate ?? .distantFuture
             switch settings.sortOrder {
             case .dueDate:
-                if lhs.dueDate != rhs.dueDate {
-                    return lhs.dueDate < rhs.dueDate
+                if lhsTarget != rhsTarget {
+                    return lhsTarget < rhsTarget
                 }
                 if lhs.priority != rhs.priority {
                     return lhs.priority > rhs.priority
@@ -108,8 +110,8 @@ public final class HomeworkStore {
                 if lhs.priority != rhs.priority {
                     return lhs.priority > rhs.priority
                 }
-                if lhs.dueDate != rhs.dueDate {
-                    return lhs.dueDate < rhs.dueDate
+                if lhsTarget != rhsTarget {
+                    return lhsTarget < rhsTarget
                 }
                 return lhs.createdAt < rhs.createdAt
             }
@@ -148,7 +150,7 @@ public final class HomeworkStore {
                 }
                 return true
             }
-            .sorted { ($0.completedAt ?? $0.dueDate) > ($1.completedAt ?? $1.dueDate) }
+            .sorted { ($0.completedAt ?? $0.effectiveTargetDate ?? $0.createdAt) > ($1.completedAt ?? $1.effectiveTargetDate ?? $1.createdAt) }
     }
 
     // MARK: - Homework Mutations
@@ -157,7 +159,8 @@ public final class HomeworkStore {
     public func addHomework(
         title: String,
         courseId: UUID? = nil,
-        dueDate: Date,
+        startDate: Date? = nil,
+        dueDate: Date? = nil,
         priority: HomeworkPriority = .medium,
         notes: String = "",
         subtasks: [Subtask] = [],
@@ -171,6 +174,7 @@ public final class HomeworkStore {
         let newItem = HomeworkItem(
             title: trimmed,
             courseId: courseId,
+            startDate: startDate,
             dueDate: dueDate,
             priority: priority,
             notes: notes,
@@ -213,8 +217,17 @@ public final class HomeworkStore {
 
     public func postponeHomework(id: UUID, byDays days: Int = 1, calendar: Calendar = .current) {
         guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
-        if let newDate = calendar.date(byAdding: .day, value: days, to: items[idx].dueDate) {
-            items[idx].dueDate = newDate
+        if let due = items[idx].dueDate,
+           let newDue = calendar.date(byAdding: .day, value: days, to: due) {
+            items[idx].dueDate = newDue
+            if let start = items[idx].startDate,
+               let newStart = calendar.date(byAdding: .day, value: days, to: start) {
+                items[idx].startDate = newStart
+            }
+            persistAndNotify()
+        } else if let start = items[idx].startDate,
+                  let newStart = calendar.date(byAdding: .day, value: days, to: start) {
+            items[idx].startDate = newStart
             persistAndNotify()
         }
     }
@@ -427,6 +440,7 @@ public final class HomeworkStore {
             let item = HomeworkItem(
                 title: trimmedTitle,
                 courseId: resolvedCourseId,
+                startDate: hw.startDate,
                 dueDate: hw.dueDate,
                 priority: hw.priority,
                 notes: hw.notes.trimmingCharacters(in: .whitespacesAndNewlines),

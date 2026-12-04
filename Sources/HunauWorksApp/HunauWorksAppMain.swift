@@ -239,6 +239,7 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
                         isSelected: true,
                         title: "高数第七章习题",
                         courseResolution: store.courses.first.map { .matchedExact(courseId: $0.id, courseName: $0.name) } ?? .unassigned,
+                        startDate: nil,
                         dueDate: QuickDateOption.nextWeek.resolveDate(),
                         priority: .high,
                         subtasks: ["完成 1–10 题", "整理为 PDF 提交"]
@@ -266,7 +267,10 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
                         action: .update,
                         updatedTitle: sampleExisting.title,
                         updatedCourseResolution: store.course(for: sampleExisting.courseId).map { .matchedExact(courseId: $0.id, courseName: $0.name) } ?? .unassigned,
-                        updatedDueDate: sampleExisting.dueDate.addingTimeInterval(48 * 3600),
+                        updatedStartDate: sampleExisting.startDate,
+                        didExplicitlySetStartDate: false,
+                        updatedDueDate: (sampleExisting.dueDate ?? Date()).addingTimeInterval(48 * 3600),
+                        didExplicitlySetDueDate: true,
                         updatedPriority: .high,
                         reason: "推迟两天并调高优先级"
                     )

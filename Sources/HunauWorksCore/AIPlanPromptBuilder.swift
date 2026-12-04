@@ -77,8 +77,12 @@ public enum AIPlanPromptBuilder {
             : courses.map(\.name).joined(separator: "、")
 
         // Index existing homework items with compact ref IDs H1, H2, ...
-        let activeSorted = existingItems.filter { !$0.isCompleted }.sorted { $0.dueDate < $1.dueDate }.prefix(40)
-        let completedSorted = existingItems.filter(\.isCompleted).sorted { ($0.completedAt ?? $0.dueDate) > ($1.completedAt ?? $1.dueDate) }.prefix(15)
+        let activeSorted = existingItems.filter { !$0.isCompleted }.sorted {
+            ($0.effectiveTargetDate ?? .distantFuture) < ($1.effectiveTargetDate ?? .distantFuture)
+        }.prefix(40)
+        let completedSorted = existingItems.filter(\.isCompleted).sorted {
+            ($0.completedAt ?? $0.effectiveTargetDate ?? $0.createdAt) > ($1.completedAt ?? $1.effectiveTargetDate ?? $1.createdAt)
+        }.prefix(15)
         let indexedHomeworkList = Array(activeSorted) + Array(completedSorted)
 
         var homeworkByRef: [String: HomeworkItem] = [:]
@@ -88,12 +92,14 @@ public enum AIPlanPromptBuilder {
             homeworkByRef[ref] = item
             let courseName = courses.first { $0.id == item.courseId }?.name ?? "未指定"
             let statusText = item.isCompleted ? "已完成" : "未完成"
+            let startText = item.startDate.map { formatter.string(from: $0) } ?? "未设置"
+            let dueText = item.dueDate.map { formatter.string(from: $0) } ?? "未设置"
             let reminderText: String = {
                 guard let custom = item.customReminderMinutes else { return "默认提醒" }
                 if custom.isEmpty { return "已静音" }
                 return "提前 " + custom.sorted(by: >).map { UrgencyCalculator.leadTimeLabel(minutes: $0) }.joined(separator: "/")
             }()
-            var line = "- [\(ref)] \(item.title) | 科目：\(courseName) | 截止：\(formatter.string(from: item.dueDate)) | 优先级：\(item.priority.label) | 状态：\(statusText) | 提醒：\(reminderText)"
+            var line = "- [\(ref)] \(item.title) | 科目：\(courseName) | 开始：\(startText) | 截止：\(dueText) | 优先级：\(item.priority.label) | 状态：\(statusText) | 提醒：\(reminderText)"
             let trimmedNotes = item.notes.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmedNotes.isEmpty {
                 let shortNotes = trimmedNotes.count > 60 ? String(trimmedNotes.prefix(60)) + "…" : trimmedNotes
@@ -180,11 +186,12 @@ public enum AIPlanPromptBuilder {
         1. "homework"：新增作业/通知数组，每项字段为：
            - "title": string（必填）
            - "course": string 或 null（优先从【已有科目标签列表】原样选用最贴近的一项；无匹配且明确提及科目可填新名称；未提填 null）
-           - "due": string（必填，"YYYY-MM-DDTHH:mm" 本地24小时制；未提几点默认 "23:59"，上午 "09:00"，下午 "18:00"，未提日期默认明天 "23:59"）
+           - "start": string 或 null（若计划/活动明确提及开始时间，如 "15:30开始，18:30结束"，填入 "YYYY-MM-DDTHH:mm"；仅有截止时间时填 null，不要把开始时间塞进 notes）
+           - "due": string 或 null（若有截止或结束时间填入 "YYYY-MM-DDTHH:mm"，本地24小时制，日期明确未提几点默认 "23:59"；若用户**仅提供开始时间、明确没有结束/截止时间**，due 填 null；若普通作业未提具体日期默认明天 "23:59"）
            - "priority": "high" | "medium" | "low"
            - "subtasks": string 数组（无则 []）
-           - "notes": string（无则 ""）
-           - "reminderMinutes": int 数组或 null（仅当用户明确要求“提前X分钟/小时提醒”或“在X点提醒”时换算为距离 due 的提前分钟数，如 [60, 15]；否则填 null 表示使用默认提醒）
+           - "notes": string（除起止时间外的地点、要求等补充，无则 ""）
+           - "reminderMinutes": int 数组或 null（仅当用户明确要求“提前X分钟/小时提醒”或“在X点提醒”时换算为距离截止时间（无截止时距离开始时间）的提前分钟数，如 [60, 15]；否则填 null 表示使用默认提醒）
            - "muteReminder": bool 或 null（明确要求不提醒/静音填 true；否则填 null）
         2. "schedule"：新增周期性课程数组，每项字段为：
            - "course": string（必填）
@@ -203,7 +210,10 @@ public enum AIPlanPromptBuilder {
            - "action": "update" | "complete" | "reopen" | "delete"
            - "title": string 或 null（不改填 null）
            - "course": string 或 null（不改填 null；清空填 ""）
+           - "start": string 或 null（修改或补充开始时间填 "YYYY-MM-DDTHH:mm"；不改填 null）
+           - "clearStart": bool 或 null（明确要求删除开始时间时填 true，否则填 null）
            - "due": string 或 null（不改填 null；改动填 "YYYY-MM-DDTHH:mm"）
+           - "clearDue": bool 或 null（明确要求取消截止时间时填 true，否则填 null）
            - "postponeDays": int 或 null（若用户说“推迟N天”且未算具体日期时可用，否则填 null）
            - "priority": "high" | "medium" | "low" | null
            - "notes": string 或 null
@@ -241,10 +251,13 @@ public enum AIPlanPromptBuilder {
               "action": "update",
               "title": "暖冬计划（金岸食堂，加志愿时长）",
               "course": null,
+              "start": "2026-12-05T15:30",
+              "clearStart": null,
               "due": "2026-12-05T18:30",
+              "clearDue": null,
               "postponeDays": null,
               "priority": null,
-              "notes": "开始时间15:30，结束时间18:30",
+              "notes": "金岸食堂志愿活动",
               "addSubtasks": [],
               "completeSubtasks": [],
               "removeSubtasks": [],

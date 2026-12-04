@@ -41,8 +41,8 @@
   - **标准看板（`350pt – 659pt`）**：分组待办清单、科目胶囊筛选、底部快捷录入条与弹窗详情。
   - **宽屏工作台（`≥ 660pt`）**：左侧清单 + 右侧实时编辑面板（备注、子任务进度、提交链接与本地文件附件）。
 - **视觉预警 + 系统通知双重提醒**
-  - 实时倒计时与 4 级紧急色标（**已逾期 / 24h 内 / 3 天内 / 时间充裕**）。
-  - 基于 `UNUserNotificationCenter` 的截止前本地通知（默认提前 1 天与 2 小时提醒，可自定义节点与免打扰静音）。
+  - 支持同时记录与显式展示 **开始时间 / 截止时间**（未设置时也会明确显示「未设置」，方便区分活动日程与常规作业），配合实时倒计时与 4 级紧急色标（**已逾期 / 24h 内 / 3 天内 / 时间充裕**）。
+  - 基于 `UNUserNotificationCenter` 的节点前本地通知（默认提前 1 天与 2 小时提醒，支持按单条作业由人工或 AI 自定义提醒节点与免打扰静音）。
 - **全键盘秒记 & 本地持久化备份**
   - 任意应用下按下 `⌥ + Shift + H`（无需辅助功能权限）呼出悬浮快记条，回车即存。
   - 数据本地保存于 `~/Library/Application Support/hunau_works/store.json`，支持设置内 JSON 导入导出备份与用户级 `LaunchAgent` 开机自启。
@@ -65,7 +65,7 @@
 
 ### 方式一：直接下载 DMG 安装包（推荐，无需安装 Xcode / CLT）
 
-1. 前往本仓库右侧 [**Releases 最新版本**](https://github.com/Yesunguan/hunau_works/releases/latest) 下载 `hunau_works-v1.3.1-macOS-arm64.dmg`。
+1. 前往本仓库右侧 [**Releases 最新版本**](https://github.com/Yesunguan/hunau_works/releases/latest) 下载 `hunau_works-v1.3.2-macOS-arm64.dmg`。
 2. 双击打开 `.dmg`，将 **「湘农作业.app」** 拖入 **「Applications（应用程序）」** 文件夹。
 3. **首次打开说明（必读）**：由于本开源软件使用本地临时签名、未进行付费 Apple Developer 公证，首次从浏览器下载后打开时若被 macOS Gatekeeper 提示“无法验证开发者 / 已损坏”，请任选其一放行（仅首次需要）：
    - **图形界面**：尝试打开一次后点关闭 → 打开「**系统设置 → 隐私与安全性**」→ 下拉点击「**仍要打开**」。

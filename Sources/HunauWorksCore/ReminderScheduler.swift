@@ -43,21 +43,30 @@ public enum ReminderScheduler {
         var requests: [ReminderRequest] = []
 
         for item in items where !item.isCompleted {
+            guard let targetDate = item.effectiveTargetDate else { continue }
+            let isStartOnly = (item.dueDate == nil && item.startDate != nil)
             let leadList = item.customReminderMinutes ?? settings.defaultReminderMinutes
             let uniqueLeads = Array(Set(leadList)).sorted(by: >)
             let courseName = item.courseId.flatMap { courseMap[$0] }
 
             for lead in uniqueLeads {
-                let fireDate = item.dueDate.addingTimeInterval(-Double(lead) * 60)
+                let fireDate = targetDate.addingTimeInterval(-Double(lead) * 60)
                 guard fireDate > now else { continue }
 
                 let titlePrefix = courseName.map { "[\($0)] " } ?? ""
                 let title = "作业提醒 · \(titlePrefix)\(item.title)"
                 let leadText = UrgencyCalculator.leadTimeLabel(minutes: lead)
-                let dueStr = UrgencyCalculator.dueDateFormatted(item.dueDate, now: fireDate)
-                let body = lead > 0
-                    ? "距离截止还有 \(leadText)（截止：\(dueStr)）"
-                    : "该作业即将截止（\(dueStr)），请检查提交！"
+                let dueStr = UrgencyCalculator.dueDateFormatted(targetDate, now: fireDate)
+                let body: String
+                if isStartOnly {
+                    body = lead > 0
+                        ? "距离开始还有 \(leadText)（开始：\(dueStr)）"
+                        : "该日程即将开始（\(dueStr)），请注意安排！"
+                } else {
+                    body = lead > 0
+                        ? "距离截止还有 \(leadText)（截止：\(dueStr)）"
+                        : "该作业即将截止（\(dueStr)），请检查提交！"
+                }
 
                 let id = "hunau_works.\(item.id.uuidString).lead\(lead)"
                 requests.append(

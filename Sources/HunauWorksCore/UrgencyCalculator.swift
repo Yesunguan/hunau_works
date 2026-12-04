@@ -113,7 +113,10 @@ public enum QuickDateOption: String, CaseIterable, Identifiable, Sendable {
 public enum UrgencyCalculator {
     public static func urgency(for item: HomeworkItem, now: Date = Date()) -> UrgencyLevel {
         if item.isCompleted { return .completed }
-        let remaining = item.dueDate.timeIntervalSince(now)
+        guard let target = item.effectiveTargetDate else {
+            return .comfortable
+        }
+        let remaining = target.timeIntervalSince(now)
         if remaining < 0 {
             return .overdue
         } else if remaining <= 24 * 3600 {
@@ -130,11 +133,14 @@ public enum UrgencyCalculator {
         now: Date = Date(),
         calendar: Calendar = .current
     ) -> HomeworkBucket {
-        let remaining = item.dueDate.timeIntervalSince(now)
+        guard let target = item.effectiveTargetDate else {
+            return .later
+        }
+        let remaining = target.timeIntervalSince(now)
         if remaining < 0 {
             return .overdue
         }
-        if calendar.isDate(item.dueDate, inSameDayAs: now) || remaining <= 12 * 3600 {
+        if calendar.isDate(target, inSameDayAs: now) || remaining <= 12 * 3600 {
             return .today
         }
         if remaining <= 72 * 3600 {
@@ -147,20 +153,25 @@ public enum UrgencyCalculator {
         if item.isCompleted {
             return "已完成"
         }
-        let delta = item.dueDate.timeIntervalSince(now)
+        guard let target = item.effectiveTargetDate else {
+            return "未设时间"
+        }
+        let isStartOnly = (item.dueDate == nil && item.startDate != nil)
+        let delta = target.timeIntervalSince(now)
         if delta < 0 {
             let overdueSeconds = Int(abs(delta))
             let days = overdueSeconds / 86400
             let hours = (overdueSeconds % 86400) / 3600
             let minutes = (overdueSeconds % 3600) / 60
+            let prefix = isStartOnly ? "已过开始" : "已逾期"
             if days > 0 {
-                return hours > 0 ? "已逾期 \(days)天\(hours)时" : "已逾期 \(days)天"
+                return hours > 0 ? "\(prefix) \(days)天\(hours)时" : "\(prefix) \(days)天"
             } else if hours > 0 {
-                return minutes > 0 ? "已逾期 \(hours)时\(minutes)分" : "已逾期 \(hours)小时"
+                return minutes > 0 ? "\(prefix) \(hours)时\(minutes)分" : "\(prefix) \(hours)小时"
             } else if minutes > 0 {
-                return "已逾期 \(minutes)分钟"
+                return "\(prefix) \(minutes)分钟"
             } else {
-                return "刚刚逾期"
+                return isStartOnly ? "刚刚开始" : "刚刚逾期"
             }
         }
 
@@ -168,18 +179,28 @@ public enum UrgencyCalculator {
         let days = remainingSeconds / 86400
         let hours = (remainingSeconds % 86400) / 3600
         let minutes = (remainingSeconds % 3600) / 60
+        let leadPrefix = isStartOnly ? "距开始 " : "剩 "
 
         if days >= 3 {
-            return "剩 \(days)天"
+            return "\(leadPrefix)\(days)天"
         } else if days > 0 {
-            return hours > 0 ? "剩 \(days)天\(hours)时" : "剩 \(days)天"
+            return hours > 0 ? "\(leadPrefix)\(days)天\(hours)时" : "\(leadPrefix)\(days)天"
         } else if hours > 0 {
-            return minutes > 0 ? "剩 \(hours)时\(minutes)分" : "剩 \(hours)小时"
+            return minutes > 0 ? "\(leadPrefix)\(hours)时\(minutes)分" : "\(leadPrefix)\(hours)小时"
         } else if minutes > 0 {
-            return "剩 \(minutes)分钟"
+            return "\(leadPrefix)\(minutes)分钟"
         } else {
-            return "即将截止"
+            return isStartOnly ? "即将开始" : "即将截止"
         }
+    }
+
+    public static func timeDisplayText(
+        _ date: Date?,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> String {
+        guard let date else { return "未设置" }
+        return dueDateFormatted(date, now: now, calendar: calendar)
     }
 
     public static func dueDateFormatted(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {

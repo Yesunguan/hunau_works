@@ -163,18 +163,83 @@ struct HomeworkDetailView: View {
                 }
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text("截止时间")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                HStack(spacing: 8) {
-                    DatePicker("", selection: dueBinding, displayedComponents: [.date, .hourAndMinute])
-                        .labelsHidden()
-                    Button("+1 天") {
-                        store.postponeHomework(id: item.id, byDays: 1)
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("开始时间")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        if let startDate = store.item(for: item.id)?.startDate {
+                            DatePicker(
+                                "",
+                                selection: Binding(
+                                    get: { store.item(for: item.id)?.startDate ?? startDate },
+                                    set: { newVal in
+                                        guard var current = store.item(for: item.id) else { return }
+                                        current.startDate = newVal
+                                        store.updateHomework(current)
+                                    }
+                                ),
+                                displayedComponents: [.date, .hourAndMinute]
+                            )
+                            .labelsHidden()
+                            Button("清除") {
+                                guard var current = store.item(for: item.id) else { return }
+                                current.startDate = nil
+                                store.updateHomework(current)
+                            }
+                            .font(.system(size: 11, weight: .medium))
+                            .buttonStyle(.glass)
+                        } else {
+                            Text("开始时间：未设置")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.tertiary)
+                            Button("设置开始时间") {
+                                guard var current = store.item(for: item.id) else { return }
+                                let defaultStart = current.dueDate.map { $0.addingTimeInterval(-3600 * 2) } ?? Date()
+                                current.startDate = defaultStart
+                                store.updateHomework(current)
+                            }
+                            .font(.system(size: 11, weight: .medium))
+                            .buttonStyle(.glass)
+                        }
                     }
-                    .font(.system(size: 11, weight: .medium))
-                    .buttonStyle(.glass)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("截止时间")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        if store.item(for: item.id)?.dueDate != nil {
+                            DatePicker("", selection: dueBinding, displayedComponents: [.date, .hourAndMinute])
+                                .labelsHidden()
+                            Button("+1 天") {
+                                store.postponeHomework(id: item.id, byDays: 1)
+                            }
+                            .font(.system(size: 11, weight: .medium))
+                            .buttonStyle(.glass)
+                            Button("清除") {
+                                guard var current = store.item(for: item.id) else { return }
+                                current.dueDate = nil
+                                store.updateHomework(current)
+                            }
+                            .font(.system(size: 11, weight: .medium))
+                            .buttonStyle(.glass)
+                        } else {
+                            Text("截止时间：未设置")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.tertiary)
+                            Button("设置截止时间") {
+                                guard var current = store.item(for: item.id) else { return }
+                                let defaultDue = current.startDate.map { $0.addingTimeInterval(3600 * 2) } ?? QuickDateOption.tomorrow.resolveDate()
+                                current.dueDate = defaultDue
+                                store.updateHomework(current)
+                            }
+                            .font(.system(size: 11, weight: .medium))
+                            .buttonStyle(.glass)
+                        }
+                    }
                 }
             }
         }

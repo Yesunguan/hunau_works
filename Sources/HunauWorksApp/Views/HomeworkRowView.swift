@@ -94,80 +94,108 @@ struct HomeworkRowView: View {
                 }
 
                 if !isCompact {
-                    HStack(spacing: 8) {
-                        if let course {
-                            HStack(spacing: 4) {
-                                Circle()
-                                    .fill(courseColor)
-                                    .frame(width: 6, height: 6)
-                                Text(course.name)
-                                    .font(.system(size: 11, weight: .medium))
+                    VStack(alignment: .leading, spacing: 5) {
+                        if course != nil || (item.priority == .high && !item.isCompleted) || !item.subtasks.isEmpty || !item.attachments.isEmpty {
+                            HStack(spacing: 8) {
+                                if let course {
+                                    HStack(spacing: 4) {
+                                        Circle()
+                                            .fill(courseColor)
+                                            .frame(width: 6, height: 6)
+                                        Text(course.name)
+                                            .font(.system(size: 11, weight: .medium))
+                                    }
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(
+                                        Capsule(style: .continuous)
+                                            .fill(courseColor.opacity(0.14))
+                                    )
+                                }
+
+                                if item.priority == .high && !item.isCompleted {
+                                    HStack(spacing: 2) {
+                                        Image(systemName: "flame.fill")
+                                            .font(.system(size: 9))
+                                        Text("高优")
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                    }
+                                    .foregroundStyle(GlassPalette.priorityColor(.high))
+                                }
+
+                                if !item.subtasks.isEmpty {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "checklist")
+                                            .font(.system(size: 10))
+                                        Text("\(item.completedSubtasksCount)/\(item.subtasks.count)")
+                                            .font(.system(size: 10.5, design: .rounded))
+                                            .monospacedDigit()
+                                    }
+                                    .foregroundStyle(.secondary)
+                                }
+
+                                if !item.attachments.isEmpty {
+                                    Image(systemName: "paperclip")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(.secondary)
+                                }
+
+                                Spacer(minLength: 0)
                             }
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(courseColor.opacity(0.14))
+                        }
+
+                        HStack(spacing: 10) {
+                            timeLabel(
+                                prefix: "开始时间：",
+                                date: item.startDate,
+                                fontSize: 11
                             )
+                            timeLabel(
+                                prefix: "截止时间：",
+                                date: item.dueDate,
+                                fontSize: 11
+                            )
+                            Spacer(minLength: 0)
                         }
-
-                        Label(
-                            UrgencyCalculator.dueDateFormatted(item.dueDate, now: now),
-                            systemImage: "clock"
-                        )
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .labelStyle(.titleOnly)
-
-                        if item.priority == .high && !item.isCompleted {
-                            HStack(spacing: 2) {
-                                Image(systemName: "flame.fill")
-                                    .font(.system(size: 9))
-                                Text("高优")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                            }
-                            .foregroundStyle(GlassPalette.priorityColor(.high))
-                        }
-
-                        if !item.subtasks.isEmpty {
-                            HStack(spacing: 3) {
-                                Image(systemName: "checklist")
-                                    .font(.system(size: 10))
-                                Text("\(item.completedSubtasksCount)/\(item.subtasks.count)")
-                                    .font(.system(size: 10.5, design: .rounded))
-                                    .monospacedDigit()
-                            }
-                            .foregroundStyle(.secondary)
-                        }
-
-                        if !item.attachments.isEmpty {
-                            Image(systemName: "paperclip")
-                                .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
-                        }
-
-                        Spacer(minLength: 0)
                     }
                 } else {
                     // Compact secondary line
-                    HStack(spacing: 6) {
-                        if let course {
-                            HStack(spacing: 3) {
-                                Circle()
-                                    .fill(courseColor)
-                                    .frame(width: 5, height: 5)
-                                Text(course.name)
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 3) {
+                        if course != nil || !item.subtasks.isEmpty {
+                            HStack(spacing: 6) {
+                                if let course {
+                                    HStack(spacing: 3) {
+                                        Circle()
+                                            .fill(courseColor)
+                                            .frame(width: 5, height: 5)
+                                        Text(course.name)
+                                            .font(.system(size: 10.5))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                if !item.subtasks.isEmpty {
+                                    Text("· \(item.completedSubtasksCount)/\(item.subtasks.count) 子任务")
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer(minLength: 0)
                             }
                         }
-                        if !item.subtasks.isEmpty {
-                            Text("· \(item.completedSubtasksCount)/\(item.subtasks.count) 子任务")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
+
+                        HStack(spacing: 8) {
+                            timeLabel(
+                                prefix: "开始时间：",
+                                date: item.startDate,
+                                fontSize: 10
+                            )
+                            timeLabel(
+                                prefix: "截止时间：",
+                                date: item.dueDate,
+                                fontSize: 10
+                            )
+                            Spacer(minLength: 0)
                         }
-                        Spacer(minLength: 0)
                     }
                 }
             }
@@ -195,5 +223,18 @@ struct HomeworkRowView: View {
             Divider()
             Button("删除作业", role: .destructive, action: onDelete)
         }
+    }
+
+    private func timeLabel(prefix: String, date: Date?, fontSize: CGFloat) -> some View {
+        let value = UrgencyCalculator.timeDisplayText(date, now: now)
+        return HStack(spacing: 0) {
+            Text(prefix)
+                .foregroundStyle(.secondary)
+            Text(value)
+                .foregroundStyle(date == nil ? .tertiary : .secondary)
+        }
+        .font(.system(size: fontSize))
+        .lineLimit(1)
+        .minimumScaleFactor(0.88)
     }
 }

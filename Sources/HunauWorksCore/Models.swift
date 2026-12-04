@@ -127,7 +127,8 @@ public struct HomeworkItem: Identifiable, Codable, Hashable, Sendable {
     public var id: UUID
     public var title: String
     public var courseId: UUID?
-    public var dueDate: Date
+    public var startDate: Date?
+    public var dueDate: Date?
     public var priority: HomeworkPriority
     public var notes: String
     public var subtasks: [Subtask]
@@ -143,7 +144,8 @@ public struct HomeworkItem: Identifiable, Codable, Hashable, Sendable {
         id: UUID = UUID(),
         title: String,
         courseId: UUID? = nil,
-        dueDate: Date,
+        startDate: Date? = nil,
+        dueDate: Date? = nil,
         priority: HomeworkPriority = .medium,
         notes: String = "",
         subtasks: [Subtask] = [],
@@ -157,6 +159,7 @@ public struct HomeworkItem: Identifiable, Codable, Hashable, Sendable {
         self.id = id
         self.title = title
         self.courseId = courseId
+        self.startDate = startDate
         self.dueDate = dueDate
         self.priority = priority
         self.notes = notes
@@ -167,6 +170,46 @@ public struct HomeworkItem: Identifiable, Codable, Hashable, Sendable {
         self.createdAt = createdAt
         self.customReminderMinutes = customReminderMinutes
         self.isSample = isSample
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case title
+        case courseId
+        case startDate
+        case dueDate
+        case priority
+        case notes
+        case subtasks
+        case attachments
+        case isCompleted
+        case completedAt
+        case createdAt
+        case customReminderMinutes
+        case isSample
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.courseId = try c.decodeIfPresent(UUID.self, forKey: .courseId)
+        self.startDate = try c.decodeIfPresent(Date.self, forKey: .startDate)
+        self.dueDate = try c.decodeIfPresent(Date.self, forKey: .dueDate)
+        self.priority = try c.decodeIfPresent(HomeworkPriority.self, forKey: .priority) ?? .medium
+        self.notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
+        self.subtasks = try c.decodeIfPresent([Subtask].self, forKey: .subtasks) ?? []
+        self.attachments = try c.decodeIfPresent([HomeworkAttachment].self, forKey: .attachments) ?? []
+        self.isCompleted = try c.decodeIfPresent(Bool.self, forKey: .isCompleted) ?? false
+        self.completedAt = try c.decodeIfPresent(Date.self, forKey: .completedAt)
+        self.createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        self.customReminderMinutes = try c.decodeIfPresent([Int].self, forKey: .customReminderMinutes)
+        self.isSample = try c.decodeIfPresent(Bool.self, forKey: .isSample) ?? false
+    }
+
+    /// Primary timeline anchor: prefers explicit `dueDate`, falling back to `startDate` when no deadline is set.
+    public var effectiveTargetDate: Date? {
+        dueDate ?? startDate
     }
 
     public var completedSubtasksCount: Int {
