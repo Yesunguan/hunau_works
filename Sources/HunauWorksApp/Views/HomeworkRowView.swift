@@ -95,7 +95,7 @@ struct HomeworkRowView: View {
 
                 if !isCompact {
                     VStack(alignment: .leading, spacing: 5) {
-                        if course != nil || (item.priority == .high && !item.isCompleted) || !item.subtasks.isEmpty || !item.attachments.isEmpty {
+                        if course != nil || !item.location.isEmpty || (item.priority == .high && !item.isCompleted) || !item.subtasks.isEmpty || !item.attachments.isEmpty {
                             HStack(spacing: 8) {
                                 if let course {
                                     HStack(spacing: 4) {
@@ -112,6 +112,17 @@ struct HomeworkRowView: View {
                                         Capsule(style: .continuous)
                                             .fill(courseColor.opacity(0.14))
                                     )
+                                }
+
+                                if !item.location.isEmpty {
+                                    HStack(spacing: 2.5) {
+                                        Image(systemName: "mappin.and.ellipse")
+                                            .font(.system(size: 9))
+                                        Text(item.location)
+                                            .font(.system(size: 10.5, weight: .medium))
+                                            .lineLimit(1)
+                                    }
+                                    .foregroundStyle(.secondary)
                                 }
 
                                 if item.priority == .high && !item.isCompleted {

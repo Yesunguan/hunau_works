@@ -267,6 +267,7 @@ public enum AIPlanValidator {
             }
 
             let priority = parsePriority(raw.priority)
+            let cleanLocation = (raw.location ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let cleanSubtasks = raw.subtasks
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
@@ -280,6 +281,7 @@ public enum AIPlanValidator {
                     courseResolution: resolution,
                     startDate: startDate,
                     dueDate: dueDate,
+                    location: cleanLocation,
                     priority: priority,
                     subtasks: cleanSubtasks,
                     notes: cleanNotes,
@@ -583,6 +585,7 @@ public enum AIPlanValidator {
             }
 
             let nextPriority = raw.priority.map { parsePriority($0) } ?? original.priority
+            let nextLocation = raw.location?.trimmingCharacters(in: .whitespacesAndNewlines) ?? original.location
             let nextNotes = raw.notes?.trimmingCharacters(in: .whitespacesAndNewlines) ?? original.notes
 
             let addSubtasks = raw.addSubtasks
@@ -616,6 +619,7 @@ public enum AIPlanValidator {
                     didExplicitlySetStartDate: didExplicitlyChangeStart,
                     updatedDueDate: nextDueDate,
                     didExplicitlySetDueDate: didExplicitlyChangeDue,
+                    updatedLocation: nextLocation,
                     updatedPriority: nextPriority,
                     updatedNotes: nextNotes,
                     addedSubtasks: addSubtasks,
@@ -779,6 +783,19 @@ public enum AIPlanValidator {
             scheduleUpdateDrafts.append(finalized)
         }
 
+        // 5. Bidirectional Agenda <-> Course conflict checks across existing + newly proposed items
+        annotateAgendaCourseConflicts(
+            hwDrafts: &hwDrafts,
+            hwUpdateDrafts: &hwUpdateDrafts,
+            scheduleDrafts: &scheduleDrafts,
+            scheduleUpdateDrafts: &scheduleUpdateDrafts,
+            existingItems: existingItems,
+            existingSchedule: existingSchedule,
+            deletedScheduleIds: deletedScheduleIds,
+            scheduleSettings: scheduleSettings,
+            calendar: calendar
+        )
+
         var cleanClarifications = response.clarifications
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -799,6 +816,132 @@ public enum AIPlanValidator {
     }
 
     // MARK: - Helpers
+
+    private static func annotateAgendaCourseConflicts(
+        hwDrafts: inout [AIHomeworkDraft],
+        hwUpdateDrafts: inout [AIHomeworkUpdateDraft],
+        scheduleDrafts: inout [AIScheduleDraft],
+        scheduleUpdateDrafts: inout [AIScheduleUpdateDraft],
+        existingItems: [HomeworkItem],
+        existingSchedule: [ScheduleEntry],
+        deletedScheduleIds: Set<UUID>,
+        scheduleSettings: ScheduleSettings,
+        calendar: Calendar
+    ) {
+        let updatedScheduleById = Dictionary(
+            uniqueKeysWithValues: scheduleUpdateDrafts
+                .filter { $0.action == .update }
+                .map { ($0.originalEntry.id, $0.toUpdatedEntry()) }
+        )
+        var effectiveSchedules: [ScheduleEntry] = []
+        for entry in existingSchedule {
+            if deletedScheduleIds.contains(entry.id) { continue }
+            effectiveSchedules.append(updatedScheduleById[entry.id] ?? entry)
+        }
+        effectiveSchedules.append(contentsOf: scheduleDrafts.map { $0.toScheduleEntry() })
+
+        let mutatedHomeworkIds = Set(hwUpdateDrafts.map { $0.originalItem.id })
+        var effectiveAgendas: [HomeworkItem] = existingItems.filter {
+            !$0.isCompleted && !mutatedHomeworkIds.contains($0.id)
+        }
+        for upd in hwUpdateDrafts where upd.action != .delete && upd.action != .complete {
+            effectiveAgendas.append(upd.resultingItem(resolvedCourseId: upd.updatedCourseResolution.existingCourseId))
+        }
+        effectiveAgendas.append(contentsOf: hwDrafts.map { $0.toProbeHomeworkItem() })
+
+        for idx in hwDrafts.indices {
+            let conflicts = ScheduleCalculator.conflictsForHomework(
+                hwDrafts[idx].toProbeHomeworkItem(),
+                scheduleEntries: effectiveSchedules,
+                settings: scheduleSettings,
+                calendar: calendar
+            )
+            var seen = Set<String>()
+            for conflict in conflicts {
+                let key = "\(conflict.entry.id.uuidString)-\(conflict.shortDateLabel)"
+                guard seen.insert(key).inserted else { continue }
+                hwDrafts[idx].warnings.append(
+                    AIPlanWarning(
+                        message: "与课程「\(conflict.entry.courseName)」（\(conflict.weekdayLabel) \(conflict.shortDateLabel) \(conflict.courseTimeText)）时间冲突",
+                        isBlockingByDefault: true
+                    )
+                )
+            }
+            if !conflicts.isEmpty {
+                hwDrafts[idx].isSelected = false
+            }
+        }
+
+        for idx in hwUpdateDrafts.indices where hwUpdateDrafts[idx].action != .delete && hwUpdateDrafts[idx].action != .complete {
+            let probe = hwUpdateDrafts[idx].resultingItem(resolvedCourseId: hwUpdateDrafts[idx].updatedCourseResolution.existingCourseId)
+            let conflicts = ScheduleCalculator.conflictsForHomework(
+                probe,
+                scheduleEntries: effectiveSchedules,
+                settings: scheduleSettings,
+                calendar: calendar
+            )
+            var seen = Set<String>()
+            for conflict in conflicts {
+                let key = "\(conflict.entry.id.uuidString)-\(conflict.shortDateLabel)"
+                guard seen.insert(key).inserted else { continue }
+                hwUpdateDrafts[idx].warnings.append(
+                    AIPlanWarning(
+                        message: "调整后与课程「\(conflict.entry.courseName)」（\(conflict.weekdayLabel) \(conflict.shortDateLabel) \(conflict.courseTimeText)）时间冲突",
+                        isBlockingByDefault: true
+                    )
+                )
+            }
+            if !conflicts.isEmpty {
+                hwUpdateDrafts[idx].isSelected = false
+            }
+        }
+
+        for idx in scheduleDrafts.indices {
+            let conflicts = ScheduleCalculator.conflictsForScheduleEntry(
+                scheduleDrafts[idx].toScheduleEntry(),
+                items: effectiveAgendas,
+                settings: scheduleSettings,
+                calendar: calendar
+            )
+            var seen = Set<String>()
+            for conflict in conflicts {
+                let key = "\(conflict.homework.id.uuidString)-\(conflict.shortDateLabel)"
+                guard seen.insert(key).inserted else { continue }
+                scheduleDrafts[idx].warnings.append(
+                    AIPlanWarning(
+                        message: "与日程「\(conflict.homework.title)」（\(conflict.shortDateLabel) \(conflict.agendaTimeText)）时间冲突",
+                        isBlockingByDefault: true
+                    )
+                )
+            }
+            if !conflicts.isEmpty {
+                scheduleDrafts[idx].isSelected = false
+            }
+        }
+
+        for idx in scheduleUpdateDrafts.indices where scheduleUpdateDrafts[idx].action == .update {
+            let conflicts = ScheduleCalculator.conflictsForScheduleEntry(
+                scheduleUpdateDrafts[idx].toUpdatedEntry(),
+                items: effectiveAgendas,
+                settings: scheduleSettings,
+                calendar: calendar
+            )
+            var seen = Set<String>()
+            for conflict in conflicts {
+                let key = "\(conflict.homework.id.uuidString)-\(conflict.shortDateLabel)"
+                guard seen.insert(key).inserted else { continue }
+                scheduleUpdateDrafts[idx].warnings.append(
+                    AIPlanWarning(
+                        message: "调整后与日程「\(conflict.homework.title)」（\(conflict.shortDateLabel) \(conflict.agendaTimeText)）时间冲突",
+                        isBlockingByDefault: true
+                    )
+                )
+            }
+            if !conflicts.isEmpty {
+                scheduleUpdateDrafts[idx].isSelected = false
+            }
+        }
+    }
 
     public static func findScheduleConflict(
         for candidate: ScheduleEntry,

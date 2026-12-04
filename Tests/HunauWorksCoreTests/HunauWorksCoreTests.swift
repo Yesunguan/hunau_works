@@ -1479,6 +1479,216 @@ enum HunauWorksTestRunner {
             try assertEqual(undoneExisting.dueDate, existingDue)
         }
 
+        run("Schedule Agenda Placement (Big vs Small), Location Persistence, Bidirectional Conflicts & AI Adaptation") {
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = try unwrap(TimeZone(secondsFromGMT: 8 * 3600))
+            // Semester Monday = 2026-11-30 (Week 1). Friday 2026-12-04 is Week 1, weekday .friday (5).
+            let semesterMonday = try unwrap(cal.date(from: DateComponents(year: 2026, month: 11, day: 30, hour: 0, minute: 0)))
+            let scheduleSettings = ScheduleSettings(
+                semesterStartDate: semesterMonday,
+                totalWeeks: 16,
+                showWeekend: true,
+                showInactiveCourses: true,
+                preClassReminderEnabled: false,
+                preClassReminderMinutes: 15,
+                periodSlots: PeriodSlot.hunauDefaultSlots(),
+                periodDisplayMode: .big
+            )
+
+            let fridayDay = try unwrap(cal.date(from: DateComponents(year: 2026, month: 12, day: 4, hour: 0, minute: 0)))
+            let warmupStart = try unwrap(cal.date(from: DateComponents(year: 2026, month: 12, day: 4, hour: 15, minute: 30)))
+            let warmupEnd = try unwrap(cal.date(from: DateComponents(year: 2026, month: 12, day: 4, hour: 18, minute: 30)))
+            let midnightDeadline = try unwrap(cal.date(from: DateComponents(year: 2026, month: 12, day: 4, hour: 23, minute: 59)))
+            let doneEventStart = try unwrap(cal.date(from: DateComponents(year: 2026, month: 12, day: 4, hour: 10, minute: 10)))
+
+            let warmupEvent = HomeworkItem(
+                title: "暖冬计划",
+                startDate: warmupStart,
+                dueDate: warmupEnd,
+                location: "金岸食堂",
+                notes: "加志愿时长"
+            )
+            let homeworkOnly = HomeworkItem(
+                title: "普通23:59作业",
+                startDate: nil,
+                dueDate: midnightDeadline,
+                location: ""
+            )
+            let completedEvent = HomeworkItem(
+                title: "已完成上午活动",
+                startDate: doneEventStart,
+                dueDate: doneEventStart.addingTimeInterval(3600),
+                isCompleted: true
+            )
+
+            // 1. Legacy JSON without location decodes cleanly to ""
+            let legacyJSON = """
+            {
+              "id": "22222222-2222-2222-2222-222222222222",
+              "title": "旧版日程",
+              "dueDate": 818164800
+            }
+            """
+            let decodedLegacy = try JSONDecoder().decode(HomeworkItem.self, from: Data(legacyJSON.utf8))
+            try assertEqual(decodedLegacy.location, "")
+
+            // 2. Placement mapping: 15:30–18:30 covers Small periods 6..8, snaps in Big mode to periods 5..8
+            let placements = ScheduleCalculator.agendaPlacements(
+                for: fridayDay,
+                items: [warmupEvent, homeworkOnly, completedEvent],
+                settings: scheduleSettings,
+                calendar: cal
+            )
+            try assertEqual(placements.count, 1, "completed items and 23:59 deadlines should not crowd class periods")
+            let p = try unwrap(placements.first)
+            try assertEqual(p.smallStartPeriod, 6)
+            try assertEqual(p.smallEndPeriod, 8)
+            try assertEqual(p.bigStartPeriod, 5)
+            try assertEqual(p.bigEndPeriod, 8)
+            try assertEqual(p.timeText, "15:30–18:30")
+            try assertEqual(p.item.location, "金岸食堂")
+
+            // 3. Bidirectional conflicts:
+            // Period 5 class (14:30-15:15) should NOT conflict with 15:30-18:30
+            let period5Course = ScheduleEntry(
+                courseName: "毛概",
+                location: "十教101",
+                weekday: .friday,
+                startPeriod: 5,
+                endPeriod: 5,
+                startWeek: 1,
+                endWeek: 16
+            )
+            try assertTrue(
+                ScheduleCalculator.conflictsForHomework(warmupEvent, scheduleEntries: [period5Course], settings: scheduleSettings, calendar: cal).isEmpty,
+                "14:30-15:15 class must not conflict with 15:30-18:30 event"
+            )
+
+            // Even-week-only Period 5-6 course MUST NOT conflict on Week 1 (odd)
+            let evenWeekCourse = ScheduleEntry(
+                courseName: "双周实验",
+                weekday: .friday,
+                startPeriod: 5,
+                endPeriod: 6,
+                startWeek: 1,
+                endWeek: 16,
+                weekParity: .even
+            )
+            try assertTrue(
+                ScheduleCalculator.conflictsForHomework(warmupEvent, scheduleEntries: [evenWeekCourse], settings: scheduleSettings, calendar: cal).isEmpty,
+                "even-week course should not conflict with Week 1 event"
+            )
+
+            // Active Friday Period 5-6 course (14:30-16:10) overlaps 15:30-18:30!
+            let overlappingCourse = ScheduleEntry(
+                courseName: "Python程序设计",
+                location: "机房402",
+                weekday: .friday,
+                startPeriod: 5,
+                endPeriod: 6,
+                startWeek: 1,
+                endWeek: 16,
+                weekParity: .all
+            )
+            let hwConflicts = ScheduleCalculator.conflictsForHomework(
+                warmupEvent,
+                scheduleEntries: [overlappingCourse],
+                settings: scheduleSettings,
+                calendar: cal
+            )
+            try assertEqual(hwConflicts.count, 1)
+            try assertEqual(hwConflicts[0].entry.id, overlappingCourse.id)
+
+            let scConflicts = ScheduleCalculator.conflictsForScheduleEntry(
+                overlappingCourse,
+                items: [warmupEvent, homeworkOnly, completedEvent],
+                settings: scheduleSettings,
+                calendar: cal
+            )
+            try assertEqual(scConflicts.count, 1)
+            try assertEqual(scConflicts[0].homework.id, warmupEvent.id)
+
+            // 4. AI location extraction, persistence, and bidirectional conflict blocking
+            let tempDir = try makeTempDir()
+            defer { try? FileManager.default.removeItem(at: tempDir) }
+            let store = HomeworkStore(persistence: PersistenceService(fileURL: tempDir.appendingPathComponent("ai_sched.json")), now: warmupStart)
+            store.clearSampleItems()
+            store.updateScheduleSettings { $0 = scheduleSettings }
+            store.addScheduleEntry(overlappingCourse)
+
+            let baseNow = try unwrap(cal.date(from: DateComponents(year: 2026, month: 12, day: 4, hour: 12, minute: 0)))
+            let prompts = AIPlanPromptBuilder.build(
+                userInput: "今天下午15:30到18:30去金岸食堂参加暖冬计划，周日上午10:05到11:45去体育馆打羽毛球",
+                courses: store.courses,
+                existingItems: [warmupEvent],
+                existingSchedule: store.scheduleEntries,
+                scheduleSettings: store.scheduleSettings,
+                now: baseNow,
+                calendar: cal
+            )
+            try assertTrue(prompts.userPrompt.contains("地点：金岸食堂"), "prompt must expose item location")
+
+            let crossConflictJSON = """
+            {
+              "homework": [
+                {
+                  "title": "周五临时讲座",
+                  "start": "2026-12-04T15:30",
+                  "due": "2026-12-04T17:00",
+                  "location": "大礼堂",
+                  "priority": "medium"
+                },
+                {
+                  "title": "周末羽毛球",
+                  "start": "2026-12-06T10:05",
+                  "due": "2026-12-06T11:45",
+                  "location": "体育馆",
+                  "priority": "low"
+                }
+              ],
+              "schedule": [
+                {
+                  "course": "羽毛球选修",
+                  "weekday": 7,
+                  "bigPeriodStart": 2,
+                  "bigPeriodEnd": 2,
+                  "location": "体育馆"
+                }
+              ]
+            }
+            """
+            let validated = try AIPlanValidator.validate(
+                rawJSON: crossConflictJSON,
+                originalInput: "conflict test",
+                courses: store.courses,
+                existingItems: store.items,
+                existingSchedule: store.scheduleEntries,
+                scheduleSettings: store.scheduleSettings,
+                referenceIndex: prompts.referenceIndex,
+                now: baseNow,
+                calendar: cal
+            )
+            try assertTrue(validated.hasAnyWarning, "cross conflicts must surface warnings to trigger confirmation sheet")
+            try assertEqual(validated.homework[0].location, "大礼堂")
+            try assertEqual(validated.homework[0].isSelected, false, "Friday lecture conflicting with Python must default unselected")
+            try assertTrue(
+                validated.homework[0].warnings.contains { $0.message.contains("Python程序设计") && $0.isBlockingByDefault },
+                "expected blocking conflict warning mentioning Python程序设计"
+            )
+            // Both weekend badminton event & new weekend course inside same batch mutually detect conflict!
+            try assertEqual(validated.homework[1].isSelected, false, "weekend event colliding with batch course must warn & unselect")
+            try assertEqual(validated.schedule[0].isSelected, false, "new weekend course colliding with batch event must warn & unselect")
+
+            // Confirming & applying preserves location and Undo cleans up
+            var approved = validated
+            approved.homework[1].isSelected = true
+            let receipt = store.applyAIPlanDraft(approved, now: baseNow)
+            let savedBadminton = try unwrap(store.items.first { $0.title == "周末羽毛球" })
+            try assertEqual(savedBadminton.location, "体育馆")
+            store.undoAIPlanApply(receipt)
+            try assertTrue(!store.items.contains { $0.id == savedBadminton.id }, "undo should remove AI-added agenda item")
+        }
+
         print("Test Summary: \(counter.passed) passed, \(counter.failed) failed.")
         if counter.failed > 0 {
             exit(1)

@@ -13,8 +13,21 @@ struct QuickAddBarView: View {
     @State private var hasStartDate: Bool = false
     @State private var customStartDate: Date = Date()
     @State private var hasDueDate: Bool = true
+    @State private var customLocation: String = ""
     @State private var priority: HomeworkPriority = .medium
     @State private var showDatePopover: Bool = false
+    @State private var showConflictAlert: Bool = false
+    @State private var conflictAlertMessage: String = ""
+    @State private var pendingConflictSubmission: PendingSubmission? = nil
+
+    private struct PendingSubmission {
+        let title: String
+        let courseId: UUID?
+        let startDate: Date?
+        let dueDate: Date?
+        let location: String
+        let priority: HomeworkPriority
+    }
 
     private var effectiveCourseId: UUID? {
         selectedCourseId ?? store.selectedCourseId ?? store.courses.first?.id
@@ -110,18 +123,20 @@ struct QuickAddBarView: View {
                         Button {
                             showDatePopover.toggle()
                         } label: {
+                            let hasBadgeInfo = hasStartDate || !hasDueDate || useCustomDate || !customLocation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                             HStack(spacing: 3) {
                                 Image(systemName: "calendar")
                                     .font(.system(size: 10))
-                                if hasStartDate || !hasDueDate || useCustomDate {
+                                if hasBadgeInfo {
                                     Text(customDateBadgeLabel)
                                         .font(.system(size: 10.5, weight: .semibold))
+                                        .lineLimit(1)
                                 }
                             }
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
                             .glassEffect(
-                                (hasStartDate || !hasDueDate || useCustomDate) ? .regular.tint(.accentColor.opacity(0.45)).interactive() : .regular.interactive(),
+                                hasBadgeInfo ? .regular.tint(.accentColor.opacity(0.45)).interactive() : .regular.interactive(),
                                 in: .capsule
                             )
                         }
@@ -131,6 +146,17 @@ struct QuickAddBarView: View {
                         }
                         .popover(isPresented: $showDatePopover, arrowEdge: .top) {
                             VStack(alignment: .leading, spacing: 10) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "mappin.and.ellipse")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(.secondary)
+                                    TextField("地点（选填，如：金岸食堂）", text: $customLocation)
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.system(size: 12))
+                                }
+
+                                Divider()
+
                                 HStack {
                                     Text("开始时间")
                                         .font(.headline)
@@ -240,31 +266,83 @@ struct QuickAddBarView: View {
                 .help("点击切换优先级（低 / 中 / 高）")
             }
         }
+        .alert("日程与课程时间冲突", isPresented: $showConflictAlert) {
+            Button("返回修改", role: .cancel) {
+                pendingConflictSubmission = nil
+            }
+            Button("仍要添加") {
+                if let pending = pendingConflictSubmission {
+                    commitSubmission(pending)
+                    pendingConflictSubmission = nil
+                }
+            }
+        } message: {
+            Text(conflictAlertMessage)
+        }
     }
 
     private var customDateBadgeLabel: String {
+        let loc = customLocation.trimmingCharacters(in: .whitespacesAndNewlines)
+        var base: String = ""
         if !hasDueDate && hasStartDate {
-            return "起 \(UrgencyCalculator.dueDateFormatted(customStartDate))"
+            base = "起 \(UrgencyCalculator.dueDateFormatted(customStartDate))"
+        } else if !hasDueDate {
+            base = "无截止"
+        } else if hasStartDate {
+            base = useCustomDate ? "起·\(UrgencyCalculator.dueDateFormatted(customDate))" : "有开始"
+        } else if useCustomDate {
+            base = UrgencyCalculator.dueDateFormatted(customDate)
         }
-        if !hasDueDate {
-            return "无截止"
+        if !loc.isEmpty {
+            return base.isEmpty ? loc : "\(base) · \(loc)"
         }
-        if hasStartDate {
-            return useCustomDate ? "起·\(UrgencyCalculator.dueDateFormatted(customDate))" : "有开始"
-        }
-        return UrgencyCalculator.dueDateFormatted(customDate)
+        return base.isEmpty ? "自定义" : base
     }
 
     private func submit() {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        let trimmedLoc = customLocation.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pending = PendingSubmission(
+            title: trimmed,
+            courseId: effectiveCourseId,
+            startDate: effectiveStartDate,
+            dueDate: effectiveDueDate,
+            location: trimmedLoc,
+            priority: priority
+        )
+        let probe = HomeworkItem(
+            title: pending.title,
+            courseId: pending.courseId,
+            startDate: pending.startDate,
+            dueDate: pending.dueDate,
+            location: pending.location,
+            priority: pending.priority
+        )
+        let conflicts = ScheduleCalculator.conflictsForHomework(
+            probe,
+            scheduleEntries: store.scheduleEntries,
+            settings: store.scheduleSettings
+        )
+        if !conflicts.isEmpty {
+            pendingConflictSubmission = pending
+            let lines = conflicts.prefix(3).map { "• \($0.summaryDescription)" }.joined(separator: "\n")
+            conflictAlertMessage = "该安排与以下课程时间冲突：\n\(lines)"
+            showConflictAlert = true
+            return
+        }
+        commitSubmission(pending)
+    }
+
+    private func commitSubmission(_ pending: PendingSubmission) {
         withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
             store.addHomework(
-                title: trimmed,
-                courseId: effectiveCourseId,
-                startDate: effectiveStartDate,
-                dueDate: effectiveDueDate,
-                priority: priority
+                title: pending.title,
+                courseId: pending.courseId,
+                startDate: pending.startDate,
+                dueDate: pending.dueDate,
+                location: pending.location,
+                priority: pending.priority
             )
             store.showCompletedArchive = false
         }
@@ -272,6 +350,7 @@ struct QuickAddBarView: View {
         useCustomDate = false
         hasStartDate = false
         hasDueDate = true
+        customLocation = ""
     }
 }
 

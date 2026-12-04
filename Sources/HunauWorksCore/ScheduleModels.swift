@@ -565,4 +565,285 @@ public enum ScheduleCalculator {
 
         return results.sorted { $0.fireDate < $1.fireDate }
     }
+
+    // MARK: - Agenda Timetable Placement & Course-Agenda Conflict Detection
+
+    public static func agendaPlacements(
+        for dayDate: Date,
+        items: [HomeworkItem],
+        settings: ScheduleSettings,
+        calendar: Calendar = .current
+    ) -> [ScheduleAgendaPlacement] {
+        let slots = settings.periodSlots.sorted { $0.period < $1.period }
+        guard !slots.isEmpty else { return [] }
+        let dayStart = calendar.startOfDay(for: dayDate)
+
+        var placements: [ScheduleAgendaPlacement] = []
+        for item in items where !item.isCompleted {
+            guard let session = extractTimedDaySession(
+                for: item,
+                onDay: dayStart,
+                settings: settings,
+                calendar: calendar
+            ) else { continue }
+
+            let (smallS, smallE) = mapMinutesToPeriods(
+                startMinutes: session.startMinutes,
+                endMinutes: session.endMinutes,
+                slots: slots
+            )
+            let bigS = ((smallS - 1) / 2) * 2 + 1
+            let bigE = ((smallE - 1) / 2) * 2 + 2
+
+            placements.append(
+                ScheduleAgendaPlacement(
+                    item: item,
+                    dayDate: dayStart,
+                    smallStartPeriod: smallS,
+                    smallEndPeriod: smallE,
+                    bigStartPeriod: bigS,
+                    bigEndPeriod: bigE,
+                    startMinutes: session.startMinutes,
+                    endMinutes: session.endMinutes,
+                    timeText: session.timeText
+                )
+            )
+        }
+
+        return placements.sorted { lhs, rhs in
+            if lhs.startMinutes != rhs.startMinutes { return lhs.startMinutes < rhs.startMinutes }
+            return lhs.item.title < rhs.item.title
+        }
+    }
+
+    public static func conflictsForHomework(
+        _ item: HomeworkItem,
+        scheduleEntries: [ScheduleEntry],
+        settings: ScheduleSettings,
+        calendar: Calendar = .current
+    ) -> [AgendaCourseConflict] {
+        guard !item.isCompleted, !scheduleEntries.isEmpty else { return [] }
+        let slots = settings.periodSlots.sorted { $0.period < $1.period }
+        guard !slots.isEmpty else { return [] }
+
+        var candidateDays: [Date] = []
+        for dt in [item.startDate, item.dueDate].compactMap({ $0 }) {
+            let dayStart = calendar.startOfDay(for: dt)
+            if !candidateDays.contains(where: { calendar.isDate($0, inSameDayAs: dayStart) }) {
+                candidateDays.append(dayStart)
+            }
+        }
+
+        var conflicts: [AgendaCourseConflict] = []
+        for dayStart in candidateDays {
+            guard let session = extractTimedDaySession(
+                for: item,
+                onDay: dayStart,
+                settings: settings,
+                calendar: calendar
+            ) else { continue }
+
+            let week = rawWeekNumber(for: dayStart, settings: settings, calendar: calendar)
+            let weekday = Weekday.from(date: dayStart, calendar: calendar)
+
+            for entry in scheduleEntries where entry.weekday == weekday && entry.isActive(inWeek: week) {
+                guard let eStartSlot = settings.slot(for: entry.startPeriod),
+                      let eEndSlot = settings.slot(for: entry.endPeriod) else { continue }
+                let eStart = eStartSlot.startMinutes
+                let eEnd = eEndSlot.endMinutes
+
+                guard max(session.startMinutes, eStart) < min(session.endMinutes, eEnd) else { continue }
+                conflicts.append(
+                    AgendaCourseConflict(
+                        homework: item,
+                        entry: entry,
+                        date: dayStart,
+                        semesterWeek: week,
+                        agendaTimeText: session.timeText,
+                        courseTimeText: "\(eStartSlot.startTimeText)–\(eEndSlot.endTimeText)"
+                    )
+                )
+            }
+        }
+
+        return conflicts
+    }
+
+    public static func conflictsForScheduleEntry(
+        _ entry: ScheduleEntry,
+        items: [HomeworkItem],
+        settings: ScheduleSettings,
+        calendar: Calendar = .current
+    ) -> [AgendaCourseConflict] {
+        var results: [AgendaCourseConflict] = []
+        for item in items where !item.isCompleted {
+            results.append(contentsOf: conflictsForHomework(
+                item,
+                scheduleEntries: [entry],
+                settings: settings,
+                calendar: calendar
+            ))
+        }
+        return results.sorted { $0.date < $1.date }
+    }
+
+    private static func extractTimedDaySession(
+        for item: HomeworkItem,
+        onDay dayStart: Date,
+        settings: ScheduleSettings,
+        calendar: Calendar
+    ) -> (startMinutes: Int, endMinutes: Int, timeText: String)? {
+        let slots = settings.periodSlots.sorted { $0.period < $1.period }
+        let gridMinStart = max(0, (slots.first?.startMinutes ?? 8 * 60) - 30)
+        let gridMaxEnd = min(1440, slots.last?.endMinutes ?? 23 * 60)
+
+        func clockMinutes(_ date: Date) -> Int {
+            let comps = calendar.dateComponents([.hour, .minute], from: date)
+            return (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
+        }
+
+        func formatHM(_ date: Date) -> String {
+            let comps = calendar.dateComponents([.hour, .minute], from: date)
+            return String(format: "%02d:%02d", comps.hour ?? 0, comps.minute ?? 0)
+        }
+
+        switch (item.startDate, item.dueDate) {
+        case let (s?, rawD?):
+            let d = max(s, rawD)
+            if d.timeIntervalSince(s) <= 24 * 3600 {
+                guard let nextDay = calendar.date(byAdding: .day, value: 1, to: dayStart) else { return nil }
+                let effectiveEnd = max(s.addingTimeInterval(15 * 60), d)
+                guard s < nextDay && effectiveEnd > dayStart else { return nil }
+
+                let startMin = calendar.isDate(s, inSameDayAs: dayStart) ? clockMinutes(s) : 0
+                let rawEndMin: Int = {
+                    if calendar.isDate(d, inSameDayAs: dayStart) {
+                        return clockMinutes(d)
+                    } else if d <= dayStart {
+                        return 0
+                    } else {
+                        return 1440
+                    }
+                }()
+                let endMin = max(startMin + 15, min(1440, rawEndMin))
+                guard endMin > gridMinStart && startMin < gridMaxEnd else { return nil }
+
+                let label = calendar.isDate(s, inSameDayAs: d)
+                    ? "\(formatHM(s))–\(formatHM(d))"
+                    : "\(formatHM(s)) 起"
+                return (startMin, endMin, label)
+            } else {
+                // Multi-day spans (>24h): show timed kickoff / daytime deadline on matching day without blocking entire days
+                if calendar.isDate(s, inSameDayAs: dayStart) {
+                    let sMin = clockMinutes(s)
+                    if sMin >= gridMinStart && sMin < gridMaxEnd {
+                        return (sMin, min(gridMaxEnd, sMin + 45), "\(formatHM(s)) 开始")
+                    }
+                }
+                if calendar.isDate(d, inSameDayAs: dayStart) {
+                    let dMin = clockMinutes(d)
+                    if dMin >= gridMinStart && dMin <= gridMaxEnd {
+                        return (max(gridMinStart, dMin - 45), dMin, "\(formatHM(d)) 截止")
+                    }
+                }
+                return nil
+            }
+
+        case let (s?, nil):
+            guard calendar.isDate(s, inSameDayAs: dayStart) else { return nil }
+            let sMin = clockMinutes(s)
+            guard sMin >= gridMinStart && sMin < gridMaxEnd else { return nil }
+            let eMin = min(gridMaxEnd, sMin + 90)
+            return (sMin, max(sMin + 15, eMin), "\(formatHM(s)) 开始")
+
+        case let (nil, d?):
+            guard calendar.isDate(d, inSameDayAs: dayStart) else { return nil }
+            let dMin = clockMinutes(d)
+            // Ignore late-night default deadlines (e.g. 23:59) outside class hours so they don't collide with evening classes
+            guard dMin >= gridMinStart && dMin <= gridMaxEnd else { return nil }
+            let sMin = max(gridMinStart, dMin - 45)
+            return (sMin, max(sMin + 15, dMin), "\(formatHM(d)) 截止")
+
+        case (nil, nil):
+            return nil
+        }
+    }
+
+    private static func mapMinutesToPeriods(
+        startMinutes: Int,
+        endMinutes: Int,
+        slots: [PeriodSlot]
+    ) -> (Int, Int) {
+        let overlapping = slots.filter { slot in
+            max(startMinutes, slot.startMinutes) < min(endMinutes, slot.endMinutes)
+        }
+        if let first = overlapping.first, let last = overlapping.last {
+            return (first.period, last.period)
+        }
+        // Event sits inside a break gap between periods: pick the closest upcoming/adjacent period
+        let mid = (startMinutes + endMinutes) / 2
+        if let closest = slots.min(by: { lhs, rhs in
+            let lMid = (lhs.startMinutes + lhs.endMinutes) / 2
+            let rMid = (rhs.startMinutes + rhs.endMinutes) / 2
+            return abs(lMid - mid) < abs(rMid - mid)
+        }) {
+            return (closest.period, closest.period)
+        }
+        return (1, 1)
+    }
+}
+
+public struct ScheduleAgendaPlacement: Identifiable, Equatable, Sendable {
+    public let item: HomeworkItem
+    public let dayDate: Date
+    public let smallStartPeriod: Int
+    public let smallEndPeriod: Int
+    public let bigStartPeriod: Int
+    public let bigEndPeriod: Int
+    public let startMinutes: Int
+    public let endMinutes: Int
+    public let timeText: String
+
+    public var id: UUID { item.id }
+
+    public func periodSpan(isBigMode: Bool) -> Int {
+        if isBigMode {
+            return max(1, bigEndPeriod - bigStartPeriod + 1)
+        }
+        return max(1, smallEndPeriod - smallStartPeriod + 1)
+    }
+
+    public func effectiveStartPeriod(isBigMode: Bool) -> Int {
+        isBigMode ? bigStartPeriod : smallStartPeriod
+    }
+
+    public func effectiveEndPeriod(isBigMode: Bool) -> Int {
+        isBigMode ? bigEndPeriod : smallEndPeriod
+    }
+}
+
+public struct AgendaCourseConflict: Identifiable, Equatable, Sendable {
+    public let homework: HomeworkItem
+    public let entry: ScheduleEntry
+    public let date: Date
+    public let semesterWeek: Int
+    public let agendaTimeText: String
+    public let courseTimeText: String
+
+    public var id: String {
+        "\(homework.id.uuidString)-\(entry.id.uuidString)-\(Int(date.timeIntervalSince1970))"
+    }
+
+    public var shortDateLabel: String {
+        ScheduleCalculator.shortMonthDay(date)
+    }
+
+    public var weekdayLabel: String {
+        Weekday.from(date: date).shortLabel
+    }
+
+    public var summaryDescription: String {
+        let locPart = entry.location.isEmpty ? "" : " @\(entry.location)"
+        return "\(weekdayLabel)（\(shortDateLabel)）课程「\(entry.courseName)\(locPart)」\(courseTimeText) 与日程「\(homework.title)」\(agendaTimeText) 时间冲突"
+    }
 }

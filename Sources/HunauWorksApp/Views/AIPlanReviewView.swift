@@ -282,6 +282,24 @@ struct AIPlanReviewView: View {
                             return QuickDateOption.tomorrow.resolveDate()
                         }
                     )
+
+                    HStack(spacing: 6) {
+                        Image(systemName: "mappin.and.ellipse")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                        Text("地点：")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        TextField("地点（选填，如：金岸食堂）", text: hwUpd.updatedLocation)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 11.5))
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(Color.primary.opacity(0.05))
+                    )
                 }
             }
 
@@ -595,6 +613,24 @@ struct AIPlanReviewView: View {
                         }
                         return QuickDateOption.tomorrow.resolveDate()
                     }
+                )
+
+                HStack(spacing: 6) {
+                    Image(systemName: "mappin.and.ellipse")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                    Text("地点：")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    TextField("地点（选填，如：金岸食堂）", text: hw.location)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 11.5))
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Color.primary.opacity(0.05))
                 )
             }
 
@@ -934,6 +970,23 @@ struct AIPlanReviewView: View {
             )
         }
 
+        let agendaConflicts = ScheduleCalculator.conflictsForScheduleEntry(
+            candidate,
+            items: effectiveAgendaPool(),
+            settings: store.scheduleSettings
+        )
+        var seenAgenda = Set<String>()
+        for conflict in agendaConflicts {
+            let key = "\(conflict.homework.id.uuidString)-\(conflict.shortDateLabel)"
+            guard seenAgenda.insert(key).inserted else { continue }
+            rebuiltWarnings.append(
+                AIPlanWarning(
+                    message: "与日程「\(conflict.homework.title)」（\(conflict.shortDateLabel) \(conflict.agendaTimeText)）时间冲突",
+                    isBlockingByDefault: true
+                )
+            )
+        }
+
         sc.wrappedValue.warnings = rebuiltWarnings
     }
 
@@ -963,6 +1016,24 @@ struct AIPlanReviewView: View {
                 )
             )
         }
+
+        let agendaConflicts = ScheduleCalculator.conflictsForScheduleEntry(
+            candidate,
+            items: effectiveAgendaPool(),
+            settings: store.scheduleSettings
+        )
+        var seenAgenda = Set<String>()
+        for conflict in agendaConflicts {
+            let key = "\(conflict.homework.id.uuidString)-\(conflict.shortDateLabel)"
+            guard seenAgenda.insert(key).inserted else { continue }
+            preserved.append(
+                AIPlanWarning(
+                    message: "调整后与日程「\(conflict.homework.title)」（\(conflict.shortDateLabel) \(conflict.agendaTimeText)）时间冲突",
+                    isBlockingByDefault: true
+                )
+            )
+        }
+
         scUpd.wrappedValue.warnings = preserved
     }
 
@@ -1008,6 +1079,30 @@ struct AIPlanReviewView: View {
         }
     }
 
+    private func effectiveSchedulePool() -> [ScheduleEntry] {
+        let deletedIds = Set(draft.scheduleUpdates.filter { $0.action == .delete }.map(\.originalEntry.id))
+        let updatedById = Dictionary(
+            uniqueKeysWithValues: draft.scheduleUpdates.filter { $0.action == .update }.map { ($0.originalEntry.id, $0.toUpdatedEntry()) }
+        )
+        var pool: [ScheduleEntry] = []
+        for entry in store.scheduleEntries {
+            if deletedIds.contains(entry.id) { continue }
+            pool.append(updatedById[entry.id] ?? entry)
+        }
+        pool.append(contentsOf: draft.schedule.map { $0.toScheduleEntry() })
+        return pool
+    }
+
+    private func effectiveAgendaPool() -> [HomeworkItem] {
+        let mutatedIds = Set(draft.homeworkUpdates.map(\.originalItem.id))
+        var pool: [HomeworkItem] = store.items.filter { !$0.isCompleted && !mutatedIds.contains($0.id) }
+        for upd in draft.homeworkUpdates where upd.action != .delete && upd.action != .complete {
+            pool.append(upd.resultingItem(resolvedCourseId: upd.updatedCourseResolution.existingCourseId))
+        }
+        pool.append(contentsOf: draft.homework.map { $0.toProbeHomeworkItem() })
+        return pool
+    }
+
     private func refreshHomeworkDateWarnings(_ hw: Binding<AIHomeworkDraft>) {
         let draftItem = hw.wrappedValue
         if let target = draftItem.dueDate ?? draftItem.startDate, target >= Date() {
@@ -1017,6 +1112,23 @@ struct AIPlanReviewView: View {
             hw.wrappedValue.warnings.removeAll { $0.message.contains("早于开始时间") }
         } else if draftItem.startDate == nil || draftItem.dueDate == nil {
             hw.wrappedValue.warnings.removeAll { $0.message.contains("早于开始时间") }
+        }
+        hw.wrappedValue.warnings.removeAll { $0.message.contains("时间冲突") }
+        let conflicts = ScheduleCalculator.conflictsForHomework(
+            draftItem.toProbeHomeworkItem(),
+            scheduleEntries: effectiveSchedulePool(),
+            settings: store.scheduleSettings
+        )
+        var seen = Set<String>()
+        for conflict in conflicts {
+            let key = "\(conflict.entry.id.uuidString)-\(conflict.shortDateLabel)"
+            guard seen.insert(key).inserted else { continue }
+            hw.wrappedValue.warnings.append(
+                AIPlanWarning(
+                    message: "与课程「\(conflict.entry.courseName)」（\(conflict.weekdayLabel) \(conflict.shortDateLabel) \(conflict.courseTimeText)）时间冲突",
+                    isBlockingByDefault: true
+                )
+            )
         }
     }
 
@@ -1029,6 +1141,26 @@ struct AIPlanReviewView: View {
             hwUpd.wrappedValue.warnings.removeAll { $0.message.contains("早于开始时间") }
         } else if draftItem.updatedStartDate == nil || draftItem.updatedDueDate == nil {
             hwUpd.wrappedValue.warnings.removeAll { $0.message.contains("早于开始时间") }
+        }
+        hwUpd.wrappedValue.warnings.removeAll { $0.message.contains("时间冲突") }
+        if draftItem.action != .delete && draftItem.action != .complete {
+            let probe = draftItem.resultingItem(resolvedCourseId: draftItem.updatedCourseResolution.existingCourseId)
+            let conflicts = ScheduleCalculator.conflictsForHomework(
+                probe,
+                scheduleEntries: effectiveSchedulePool(),
+                settings: store.scheduleSettings
+            )
+            var seen = Set<String>()
+            for conflict in conflicts {
+                let key = "\(conflict.entry.id.uuidString)-\(conflict.shortDateLabel)"
+                guard seen.insert(key).inserted else { continue }
+                hwUpd.wrappedValue.warnings.append(
+                    AIPlanWarning(
+                        message: "调整后与课程「\(conflict.entry.courseName)」（\(conflict.weekdayLabel) \(conflict.shortDateLabel) \(conflict.courseTimeText)）时间冲突",
+                        isBlockingByDefault: true
+                    )
+                )
+            }
         }
     }
 

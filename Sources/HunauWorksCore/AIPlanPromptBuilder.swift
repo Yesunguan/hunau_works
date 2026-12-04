@@ -99,7 +99,8 @@ public enum AIPlanPromptBuilder {
                 if custom.isEmpty { return "已静音" }
                 return "提前 " + custom.sorted(by: >).map { UrgencyCalculator.leadTimeLabel(minutes: $0) }.joined(separator: "/")
             }()
-            var line = "- [\(ref)] \(item.title) | 科目：\(courseName) | 开始：\(startText) | 截止：\(dueText) | 优先级：\(item.priority.label) | 状态：\(statusText) | 提醒：\(reminderText)"
+            let locText = item.location.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未填" : item.location
+            var line = "- [\(ref)] \(item.title) | 科目：\(courseName) | 地点：\(locText) | 开始：\(startText) | 截止：\(dueText) | 优先级：\(item.priority.label) | 状态：\(statusText) | 提醒：\(reminderText)"
             let trimmedNotes = item.notes.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmedNotes.isEmpty {
                 let shortNotes = trimmedNotes.count > 60 ? String(trimmedNotes.prefix(60)) + "…" : trimmedNotes
@@ -162,6 +163,10 @@ public enum AIPlanPromptBuilder {
           **绝对不要在 "homework" / "schedule" 中新建一条重复记录！** 必须放入 "homeworkUpdates" / "scheduleUpdates"，填入对应的 "ref"（如 "H3"、"S1"），只在变更字段填新值（也可顺便优化 title），未改动字段一律填 null。
         - 只有用户描述的是列表中完全不存在的新事项或新课程时，才放入 "homework" / "schedule"。
 
+        【日程与课程协同校验规则】
+        - 课表在小课模式下会在对应时段展示带具体时间与地点的日程安排；提取活动地点（如 "金岸食堂"、"大活 102"）时请优先放入 "location" 字段，不要混进 title 或 notes。
+        - 安排带具体时间段的新增/修改日程，或新增/调整课程时间时，请主动对照【已有课表】和【已有作业/通知列表】尽量避开冲突；若用户明确要求了与课程（或已有日程）重叠的时间，仍应按用户原话如实提取，由本地校验弹窗提醒确认。
+
         【当前时间参考】
         - 当前本地时间：\(nowText)（\(todayWeekday.shortLabel)，时区 \(calendar.timeZone.identifier)）
         - 当前学期进度：\(weekDescription)
@@ -188,9 +193,10 @@ public enum AIPlanPromptBuilder {
            - "course": string 或 null（优先从【已有科目标签列表】原样选用最贴近的一项；无匹配且明确提及科目可填新名称；未提填 null）
            - "start": string 或 null（若计划/活动明确提及开始时间，如 "15:30开始，18:30结束"，填入 "YYYY-MM-DDTHH:mm"；仅有截止时间时填 null，不要把开始时间塞进 notes）
            - "due": string 或 null（若有截止或结束时间填入 "YYYY-MM-DDTHH:mm"，本地24小时制，日期明确未提几点默认 "23:59"；若用户**仅提供开始时间、明确没有结束/截止时间**，due 填 null；若普通作业未提具体日期默认明天 "23:59"）
+           - "location": string（活动/日程的具体地点，如 "金岸食堂"、"一教302"，不要混进 title 或 notes；无则 ""）
            - "priority": "high" | "medium" | "low"
            - "subtasks": string 数组（无则 []）
-           - "notes": string（除起止时间外的地点、要求等补充，无则 ""）
+           - "notes": string（除起止时间与地点外的补充要求，无则 ""）
            - "reminderMinutes": int 数组或 null（仅当用户明确要求“提前X分钟/小时提醒”或“在X点提醒”时换算为距离截止时间（无截止时距离开始时间）的提前分钟数，如 [60, 15]；否则填 null 表示使用默认提醒）
            - "muteReminder": bool 或 null（明确要求不提醒/静音填 true；否则填 null）
         2. "schedule"：新增周期性课程数组，每项字段为：
@@ -215,6 +221,7 @@ public enum AIPlanPromptBuilder {
            - "due": string 或 null（不改填 null；改动填 "YYYY-MM-DDTHH:mm"）
            - "clearDue": bool 或 null（明确要求取消截止时间时填 true，否则填 null）
            - "postponeDays": int 或 null（若用户说“推迟N天”且未算具体日期时可用，否则填 null）
+           - "location": string 或 null（不改填 null；修改填新地点；清空填 ""）
            - "priority": "high" | "medium" | "low" | null
            - "notes": string 或 null
            - "addSubtasks": string 数组（要追加的子任务，无则 []）
@@ -256,8 +263,9 @@ public enum AIPlanPromptBuilder {
               "due": "2026-12-05T18:30",
               "clearDue": null,
               "postponeDays": null,
+              "location": "金岸食堂",
               "priority": null,
-              "notes": "金岸食堂志愿活动",
+              "notes": "加志愿时长",
               "addSubtasks": [],
               "completeSubtasks": [],
               "removeSubtasks": [],

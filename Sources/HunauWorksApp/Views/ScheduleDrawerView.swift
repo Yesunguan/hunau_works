@@ -21,6 +21,7 @@ struct ScheduleDrawerView: View {
     @State private var displayWeek: Int = 1
     @State private var didInitializeWeek = false
     @State private var editorDraft: EditorDraft? = nil
+    @State private var selectedAgendaItemId: UUID? = nil
     @State private var showSettingsPopover = false
     @State private var showAIPopover = false
     @State private var importFeedback: String? = nil
@@ -105,6 +106,14 @@ struct ScheduleDrawerView: View {
                         onCreateHomeworkForEntry(entry)
                     }
                 )
+            }
+            .sheet(isPresented: Binding(
+                get: { selectedAgendaItemId != nil },
+                set: { if !$0 { selectedAgendaItemId = nil } }
+            )) {
+                if let agendaId = selectedAgendaItemId {
+                    ScheduleAgendaDetailSheet(store: store, homeworkId: agendaId)
+                }
             }
         }
     }
@@ -545,14 +554,98 @@ struct ScheduleDrawerView: View {
                 }
                 .scrollIndicators(.never)
 
-                if store.scheduleEntries.isEmpty {
+                if store.scheduleEntries.isEmpty && !hasAnyAgendaInDisplayWeek {
                     emptyOverlay
                 }
             }
         }
     }
 
+    private var hasAnyAgendaInDisplayWeek: Bool {
+        visibleWeekdays.contains { day in
+            let dayDate = ScheduleCalculator.date(
+                for: day,
+                inWeek: displayWeek,
+                settings: store.scheduleSettings
+            )
+            return !ScheduleCalculator.agendaPlacements(
+                for: dayDate,
+                items: store.items,
+                settings: store.scheduleSettings
+            ).isEmpty
+        }
+    }
+
+    private enum TimetableCardKind {
+        case course(entry: ScheduleEntry, isActive: Bool)
+        case agenda(placement: ScheduleAgendaPlacement)
+    }
+
+    private struct PositionedTimetableItem: Identifiable {
+        let id: String
+        let kind: TimetableCardKind
+        let startPeriod: Int
+        let endPeriod: Int
+        var lane: Int = 0
+        var laneCount: Int = 1
+    }
+
+    private func computePositionedItems(
+        entries: [ScheduleEntry],
+        agendas: [ScheduleAgendaPlacement]
+    ) -> [PositionedTimetableItem] {
+        var combined: [PositionedTimetableItem] = []
+
+        for entry in entries {
+            let sP: Int
+            let eP: Int
+            if isBigMode {
+                sP = ((max(1, entry.startPeriod) - 1) / 2) * 2 + 1
+                eP = ((max(entry.startPeriod, entry.endPeriod) - 1) / 2) * 2 + 2
+            } else {
+                sP = entry.startPeriod
+                eP = entry.endPeriod
+            }
+            combined.append(
+                PositionedTimetableItem(
+                    id: "c-\(entry.id.uuidString)",
+                    kind: .course(entry: entry, isActive: entry.isActive(inWeek: displayWeek)),
+                    startPeriod: sP,
+                    endPeriod: eP
+                )
+            )
+        }
+
+        for placement in agendas {
+            combined.append(
+                PositionedTimetableItem(
+                    id: "a-\(placement.id.uuidString)",
+                    kind: .agenda(placement: placement),
+                    startPeriod: placement.effectiveStartPeriod(isBigMode: isBigMode),
+                    endPeriod: placement.effectiveEndPeriod(isBigMode: isBigMode)
+                )
+            )
+        }
+
+        // Only side-by-side split items that actually overlap in period slots; non-overlapping keep full width
+        for i in combined.indices {
+            let overlapIndices = combined.indices.filter { j in
+                combined[i].startPeriod <= combined[j].endPeriod && combined[j].startPeriod <= combined[i].endPeriod
+            }
+            if overlapIndices.count > 1, let pos = overlapIndices.firstIndex(of: i) {
+                combined[i].lane = pos
+                combined[i].laneCount = overlapIndices.count
+            }
+        }
+        return combined
+    }
+
     private func weekdayColumn(day: Weekday, smallSlots: [PeriodSlot], bigSlots: [BigPeriodSlot]) -> some View {
+        let dayDate = ScheduleCalculator.date(
+            for: day,
+            inWeek: displayWeek,
+            settings: store.scheduleSettings
+        )
         let entriesForDay = store.scheduleEntries
             .filter { entry in
                 guard entry.weekday == day else { return false }
@@ -564,8 +657,17 @@ struct ScheduleDrawerView: View {
                 if la != ra { return !la && ra } // Draw inactive behind active
                 return lhs.startPeriod < rhs.startPeriod
             }
+        let agendasForDay = ScheduleCalculator.agendaPlacements(
+            for: dayDate,
+            items: store.items,
+            settings: store.scheduleSettings
+        )
+        let positionedItems = computePositionedItems(entries: entriesForDay, agendas: agendasForDay)
 
         let unitHeight: CGFloat = isBigMode ? (bigRowHeight / 2.0) : smallRowHeight
+        let totalHeight: CGFloat = isBigMode
+            ? CGFloat(bigSlots.count) * bigRowHeight
+            : CGFloat(smallSlots.count) * smallRowHeight
 
         return ZStack(alignment: .topLeading) {
             // Clickable empty cells
@@ -621,34 +723,77 @@ struct ScheduleDrawerView: View {
                 }
             }
 
-            // Course cards (automatically scaled to either 6-big-period or 12-small-period grid)
-            ForEach(entriesForDay) { entry in
-                let isActive = entry.isActive(inWeek: displayWeek)
-                ScheduleCourseCard(
-                    entry: entry,
-                    isActiveInDisplayWeek: isActive,
-                    cardHeight: CGFloat(entry.periodSpan) * unitHeight - 4,
-                    onTap: {
-                        editorDraft = EditorDraft(
-                            existingEntry: entry,
-                            weekday: entry.weekday,
-                            startPeriod: entry.startPeriod,
-                            endPeriod: entry.endPeriod
+            // Course & Agenda cards (automatically scaled to either 6-big-period or 12-small-period grid)
+            GeometryReader { geo in
+                ForEach(positionedItems) { posItem in
+                    let laneWidth = geo.size.width / CGFloat(max(1, posItem.laneCount))
+                    let xOffset = CGFloat(posItem.lane) * laneWidth
+                    let cardSpan = max(1, posItem.endPeriod - posItem.startPeriod + 1)
+                    let cardHeight = CGFloat(cardSpan) * unitHeight - 4
+                    let yOffset = CGFloat(posItem.startPeriod - 1) * unitHeight + 2
+
+                    switch posItem.kind {
+                    case let .course(entry, isActive):
+                        ScheduleCourseCard(
+                            entry: entry,
+                            isActiveInDisplayWeek: isActive,
+                            cardHeight: cardHeight,
+                            onTap: {
+                                editorDraft = EditorDraft(
+                                    existingEntry: entry,
+                                    weekday: entry.weekday,
+                                    startPeriod: entry.startPeriod,
+                                    endPeriod: entry.endPeriod
+                                )
+                            },
+                            onCreateHomework: {
+                                onCreateHomeworkForEntry(entry)
+                            },
+                            onDelete: {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    store.deleteScheduleEntry(id: entry.id)
+                                }
+                            }
                         )
-                    },
-                    onCreateHomework: {
-                        onCreateHomeworkForEntry(entry)
-                    },
-                    onDelete: {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            store.deleteScheduleEntry(id: entry.id)
-                        }
+                        .padding(.horizontal, 2)
+                        .frame(width: laneWidth)
+                        .offset(x: xOffset, y: yOffset)
+                        .zIndex(isActive ? 2 : 1)
+
+                    case let .agenda(placement):
+                        let courseColor = store.course(for: placement.item.courseId).map { Color(hex: $0.colorHex) }
+                            ?? Color(hex: "#38BDF8")
+                        ScheduleAgendaCard(
+                            placement: placement,
+                            accentColor: courseColor,
+                            isDetailedSmallMode: !isBigMode,
+                            cardHeight: cardHeight,
+                            onTap: {
+                                selectedAgendaItemId = placement.item.id
+                            },
+                            onToggleComplete: {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    store.toggleCompletion(id: placement.item.id)
+                                }
+                            },
+                            onLocateInMain: {
+                                store.showCompletedArchive = false
+                                store.selectedItemId = placement.item.id
+                            },
+                            onDelete: {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    store.deleteHomework(id: placement.item.id)
+                                }
+                            }
+                        )
+                        .padding(.horizontal, 2)
+                        .frame(width: laneWidth)
+                        .offset(x: xOffset, y: yOffset)
+                        .zIndex(3)
                     }
-                )
-                .padding(.horizontal, 2)
-                .offset(y: CGFloat(entry.startPeriod - 1) * unitHeight + 2)
-                .zIndex(isActive ? 2 : 1)
+                }
             }
+            .frame(height: totalHeight)
         }
         .frame(maxWidth: .infinity)
     }
@@ -717,23 +862,51 @@ struct ScheduleDrawerView: View {
                 return
             }
 
-            if store.scheduleEntries.isEmpty {
+            let conflicts = result.entries.flatMap {
+                ScheduleCalculator.conflictsForScheduleEntry(
+                    $0,
+                    items: store.items,
+                    settings: store.scheduleSettings
+                )
+            }
+
+            if store.scheduleEntries.isEmpty && conflicts.isEmpty {
                 store.importScheduleEntries(result.entries, replaceExisting: true)
                 importFeedback = "成功导入 \(result.entries.count) 门课程安排"
             } else {
                 let alert = NSAlert()
-                alert.messageText = "导入 \(result.entries.count) 条课程安排"
-                alert.informativeText = "当前课表已有 \(store.scheduleEntries.count) 条记录，你希望覆盖原有课表还是合并追加？"
-                alert.addButton(withTitle: "合并追加")
-                alert.addButton(withTitle: "替换现有课表")
-                alert.addButton(withTitle: "取消")
-                let response = alert.runModal()
-                if response == .alertFirstButtonReturn {
-                    store.importScheduleEntries(result.entries, replaceExisting: false)
-                    importFeedback = "已合并导入 \(result.entries.count) 条课程"
-                } else if response == .alertSecondButtonReturn {
-                    store.importScheduleEntries(result.entries, replaceExisting: true)
-                    importFeedback = "已替换导入 \(result.entries.count) 条课程"
+                if !conflicts.isEmpty {
+                    alert.alertStyle = .warning
+                    alert.messageText = "导入课程与现有日程存在 \(conflicts.count) 处时间冲突"
+                    let previewLines = conflicts.prefix(4).map { "• \($0.summaryDescription)" }.joined(separator: "\n")
+                    let suffix = conflicts.count > 4 ? "\n…等共 \(conflicts.count) 处冲突" : ""
+                    let countInfo = store.scheduleEntries.isEmpty ? "" : "\n\n当前课表已有 \(store.scheduleEntries.count) 条课程记录。"
+                    alert.informativeText = "\(previewLines)\(suffix)\(countInfo)"
+                } else {
+                    alert.messageText = "导入 \(result.entries.count) 条课程安排"
+                    alert.informativeText = "当前课表已有 \(store.scheduleEntries.count) 条记录，你希望覆盖原有课表还是合并追加？"
+                }
+
+                if store.scheduleEntries.isEmpty {
+                    alert.addButton(withTitle: "取消导入")
+                    alert.addButton(withTitle: "仍要导入")
+                    let response = alert.runModal()
+                    if response == .alertSecondButtonReturn {
+                        store.importScheduleEntries(result.entries, replaceExisting: true)
+                        importFeedback = "成功导入 \(result.entries.count) 门课程安排"
+                    }
+                } else {
+                    alert.addButton(withTitle: "合并追加")
+                    alert.addButton(withTitle: "替换现有课表")
+                    alert.addButton(withTitle: "取消")
+                    let response = alert.runModal()
+                    if response == .alertFirstButtonReturn {
+                        store.importScheduleEntries(result.entries, replaceExisting: false)
+                        importFeedback = "已合并导入 \(result.entries.count) 条课程"
+                    } else if response == .alertSecondButtonReturn {
+                        store.importScheduleEntries(result.entries, replaceExisting: true)
+                        importFeedback = "已替换导入 \(result.entries.count) 条课程"
+                    }
                 }
             }
         } catch {
@@ -765,6 +938,281 @@ private struct EmptyPeriodSlotCell: View {
                     isHovering = hovering
                 }
             }
+    }
+}
+
+private struct ScheduleAgendaCard: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let placement: ScheduleAgendaPlacement
+    let accentColor: Color
+    let isDetailedSmallMode: Bool
+    let cardHeight: CGFloat
+    let onTap: () -> Void
+    let onToggleComplete: () -> Void
+    let onLocateInMain: () -> Void
+    let onDelete: () -> Void
+
+    @State private var isHovering = false
+
+    private var item: HomeworkItem { placement.item }
+
+    var body: some View {
+        let isDark = colorScheme == .dark
+        let fillOpacity = isHovering ? (isDark ? 0.25 : 0.30) : (isDark ? 0.16 : 0.22)
+
+        VStack(alignment: .leading, spacing: 2.5) {
+            Text(item.title)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(isDetailedSmallMode ? 1 : (cardHeight >= 52 ? 2 : 1))
+
+            if isDetailedSmallMode {
+                HStack(spacing: 3) {
+                    Image(systemName: "clock")
+                        .font(.system(size: 8.5, weight: .semibold))
+                    Text(placement.timeText)
+                        .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
+                .foregroundStyle(.secondary)
+
+                if !item.location.isEmpty {
+                    HStack(spacing: 3) {
+                        Image(systemName: "mappin.and.ellipse")
+                            .font(.system(size: 8.5, weight: .semibold))
+                        Text(item.location)
+                            .font(.system(size: 9.5, weight: .medium))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(.secondary)
+                } else if !item.notes.isEmpty && cardHeight >= 60 {
+                    Text(item.notes)
+                        .font(.system(size: 9))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .frame(height: max(22, cardHeight), alignment: .topLeading)
+        .background {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(accentColor.opacity(fillOpacity))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(
+                            accentColor.opacity(isHovering ? 0.85 : 0.62),
+                            style: StrokeStyle(lineWidth: 1.15, dash: [4, 3])
+                        )
+                }
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .onTapGesture(perform: onTap)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.12)) {
+                isHovering = hovering
+            }
+        }
+        .contextMenu {
+            Button("查看 / 编辑详情", action: onTap)
+            Button("标记为已完成", action: onToggleComplete)
+            Button("在主列表中选中", action: onLocateInMain)
+            Divider()
+            Button("删除日程", role: .destructive, action: onDelete)
+        }
+    }
+}
+
+private struct ScheduleAgendaDetailSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Bindable var store: HomeworkStore
+    let homeworkId: UUID
+
+    @State private var title: String = ""
+    @State private var location: String = ""
+    @State private var hasStartDate: Bool = false
+    @State private var startDate: Date = Date()
+    @State private var hasDueDate: Bool = false
+    @State private var dueDate: Date = Date()
+    @State private var notes: String = ""
+    @State private var pendingConflictItem: HomeworkItem? = nil
+    @State private var conflictAlertMessage: String = ""
+    @State private var showConflictAlert: Bool = false
+
+    private var currentItem: HomeworkItem? {
+        store.item(for: homeworkId)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("日程详情")
+                    .font(.system(size: 15, weight: .bold))
+                Spacer()
+                Button("取消") { dismiss() }
+                    .buttonStyle(.bordered)
+                Button("保存") { saveChanges() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+
+            Divider().opacity(0.25)
+
+            VStack(alignment: .leading, spacing: 10) {
+                TextField("日程标题", text: $title)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 13.5, weight: .medium))
+
+                HStack(spacing: 6) {
+                    Image(systemName: "mappin.and.ellipse")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                    TextField("地点 / 位置（选填，如：金岸食堂）", text: $location)
+                        .textFieldStyle(.roundedBorder)
+                }
+
+                HStack(spacing: 8) {
+                    Text("开始时间：")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    if hasStartDate {
+                        DatePicker("", selection: $startDate, displayedComponents: [.date, .hourAndMinute])
+                            .labelsHidden()
+                        Button("清除") { hasStartDate = false }
+                            .font(.system(size: 11))
+                            .buttonStyle(.bordered)
+                    } else {
+                        Text("未设置")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.tertiary)
+                        Button("设置") {
+                            startDate = dueDate.addingTimeInterval(-3600 * 2)
+                            hasStartDate = true
+                        }
+                        .font(.system(size: 11))
+                        .buttonStyle(.bordered)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    Text("截止时间：")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    if hasDueDate {
+                        DatePicker("", selection: $dueDate, displayedComponents: [.date, .hourAndMinute])
+                            .labelsHidden()
+                        Button("清除") { hasDueDate = false }
+                            .font(.system(size: 11))
+                            .buttonStyle(.bordered)
+                    } else {
+                        Text("未设置")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.tertiary)
+                        Button("设置") {
+                            dueDate = hasStartDate ? startDate.addingTimeInterval(3600 * 2) : QuickDateOption.tomorrow.resolveDate()
+                            hasDueDate = true
+                        }
+                        .font(.system(size: 11))
+                        .buttonStyle(.bordered)
+                    }
+                }
+
+                TextField("备注（选填）", text: $notes, axis: .vertical)
+                    .textFieldStyle(.roundedBorder)
+                    .lineLimit(2...4)
+            }
+
+            Divider().opacity(0.2)
+
+            HStack {
+                if let item = currentItem {
+                    Button {
+                        store.toggleCompletion(id: item.id)
+                        dismiss()
+                    } label: {
+                        Label(item.isCompleted ? "撤销完成" : "标记已完成", systemImage: "checkmark.circle")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+
+                    Button("在主列表定位") {
+                        store.showCompletedArchive = false
+                        store.selectedItemId = item.id
+                        dismiss()
+                    }
+                    .buttonStyle(.bordered)
+
+                    Spacer()
+
+                    Button("删除", role: .destructive) {
+                        store.deleteHomework(id: item.id)
+                        dismiss()
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+        }
+        .padding(16)
+        .frame(width: 420)
+        .onAppear {
+            if let item = currentItem {
+                title = item.title
+                location = item.location
+                hasStartDate = item.startDate != nil
+                startDate = item.startDate ?? Date()
+                hasDueDate = item.dueDate != nil
+                dueDate = item.dueDate ?? QuickDateOption.tomorrow.resolveDate()
+                notes = item.notes
+            }
+        }
+        .alert("日程与课程时间冲突", isPresented: $showConflictAlert) {
+            Button("返回修改", role: .cancel) {
+                pendingConflictItem = nil
+            }
+            Button("仍要保存") {
+                if let pending = pendingConflictItem {
+                    store.updateHomework(pending)
+                    pendingConflictItem = nil
+                    dismiss()
+                }
+            }
+        } message: {
+            Text(conflictAlertMessage)
+        }
+    }
+
+    private func saveChanges() {
+        guard var updated = currentItem else {
+            dismiss()
+            return
+        }
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty else { return }
+        updated.title = cleanTitle
+        updated.location = location.trimmingCharacters(in: .whitespacesAndNewlines)
+        updated.startDate = hasStartDate ? startDate : nil
+        updated.dueDate = hasDueDate ? dueDate : nil
+        updated.notes = notes.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let conflicts = ScheduleCalculator.conflictsForHomework(
+            updated,
+            scheduleEntries: store.scheduleEntries,
+            settings: store.scheduleSettings
+        )
+        if !conflicts.isEmpty {
+            pendingConflictItem = updated
+            conflictAlertMessage = conflicts.prefix(3).map { "• \($0.summaryDescription)" }.joined(separator: "\n")
+            showConflictAlert = true
+            return
+        }
+
+        store.updateHomework(updated)
+        dismiss()
     }
 }
 
@@ -891,6 +1339,9 @@ private struct ScheduleEntryEditorSheet: View {
     @State private var colorHex: String = Course.paletteHexes[0]
     @State private var linkedCourseId: UUID? = nil
     @State private var notes: String = ""
+    @State private var pendingConflictEntry: ScheduleEntry? = nil
+    @State private var conflictAlertMessage: String = ""
+    @State private var showConflictAlert: Bool = false
 
     private var isEditing: Bool { draft.existingEntry != nil }
 
@@ -1136,6 +1587,19 @@ private struct ScheduleEntryEditorSheet: View {
                 colorHex = Course.paletteHexes[idx]
             }
         }
+        .alert("课程与已有日程冲突", isPresented: $showConflictAlert) {
+            Button("返回调整", role: .cancel) {
+                pendingConflictEntry = nil
+            }
+            Button("仍要保存课程") {
+                if let pending = pendingConflictEntry {
+                    commitSave(pending)
+                    pendingConflictEntry = nil
+                }
+            }
+        } message: {
+            Text(conflictAlertMessage)
+        }
     }
 
     private func makeEntry(preservingId: UUID?) -> ScheduleEntry {
@@ -1159,10 +1623,28 @@ private struct ScheduleEntryEditorSheet: View {
     private func save() {
         let trimmed = courseName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        if let existing = draft.existingEntry {
-            store.updateScheduleEntry(makeEntry(preservingId: existing.id))
+        let candidate = makeEntry(preservingId: draft.existingEntry?.id)
+        let conflicts = ScheduleCalculator.conflictsForScheduleEntry(
+            candidate,
+            items: store.items,
+            settings: store.scheduleSettings
+        )
+        if !conflicts.isEmpty {
+            pendingConflictEntry = candidate
+            let listText = conflicts.prefix(4).map { "• \($0.summaryDescription)" }.joined(separator: "\n")
+            let moreText = conflicts.count > 4 ? "\n…等共 \(conflicts.count) 处冲突" : ""
+            conflictAlertMessage = "该课程与以下已有日程时间冲突：\n\(listText)\(moreText)"
+            showConflictAlert = true
+            return
+        }
+        commitSave(candidate)
+    }
+
+    private func commitSave(_ entry: ScheduleEntry) {
+        if draft.existingEntry != nil {
+            store.updateScheduleEntry(entry)
         } else {
-            store.addScheduleEntry(makeEntry(preservingId: nil))
+            store.addScheduleEntry(entry)
         }
         dismiss()
     }

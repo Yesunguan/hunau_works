@@ -129,6 +129,7 @@ public struct HomeworkItem: Identifiable, Codable, Hashable, Sendable {
     public var courseId: UUID?
     public var startDate: Date?
     public var dueDate: Date?
+    public var location: String
     public var priority: HomeworkPriority
     public var notes: String
     public var subtasks: [Subtask]
@@ -146,6 +147,7 @@ public struct HomeworkItem: Identifiable, Codable, Hashable, Sendable {
         courseId: UUID? = nil,
         startDate: Date? = nil,
         dueDate: Date? = nil,
+        location: String = "",
         priority: HomeworkPriority = .medium,
         notes: String = "",
         subtasks: [Subtask] = [],
@@ -161,6 +163,7 @@ public struct HomeworkItem: Identifiable, Codable, Hashable, Sendable {
         self.courseId = courseId
         self.startDate = startDate
         self.dueDate = dueDate
+        self.location = location
         self.priority = priority
         self.notes = notes
         self.subtasks = subtasks
@@ -178,6 +181,7 @@ public struct HomeworkItem: Identifiable, Codable, Hashable, Sendable {
         case courseId
         case startDate
         case dueDate
+        case location
         case priority
         case notes
         case subtasks
@@ -196,6 +200,7 @@ public struct HomeworkItem: Identifiable, Codable, Hashable, Sendable {
         self.courseId = try c.decodeIfPresent(UUID.self, forKey: .courseId)
         self.startDate = try c.decodeIfPresent(Date.self, forKey: .startDate)
         self.dueDate = try c.decodeIfPresent(Date.self, forKey: .dueDate)
+        self.location = try c.decodeIfPresent(String.self, forKey: .location) ?? ""
         self.priority = try c.decodeIfPresent(HomeworkPriority.self, forKey: .priority) ?? .medium
         self.notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
         self.subtasks = try c.decodeIfPresent([Subtask].self, forKey: .subtasks) ?? []

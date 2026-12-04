@@ -12,6 +12,9 @@ struct HomeworkDetailView: View {
     @State private var showAddURLSheet: Bool = false
     @State private var urlTitle: String = ""
     @State private var urlString: String = ""
+    @State private var rollbackItemSnapshot: HomeworkItem? = nil
+    @State private var conflictAlertMessage: String = ""
+    @State private var showConflictAlert: Bool = false
 
     private var item: HomeworkItem? {
         store.item(for: homeworkId)
@@ -32,6 +35,19 @@ struct HomeworkDetailView: View {
                 .padding(14)
             }
             .scrollIndicators(.never)
+            .alert("日程与课程时间冲突", isPresented: $showConflictAlert) {
+                Button("撤销时间修改", role: .cancel) {
+                    if let snap = rollbackItemSnapshot {
+                        store.updateHomework(snap)
+                        rollbackItemSnapshot = nil
+                    }
+                }
+                Button("仍要保留") {
+                    rollbackItemSnapshot = nil
+                }
+            } message: {
+                Text(conflictAlertMessage)
+            }
         } else {
             VStack(spacing: 10) {
                 Image(systemName: "doc.text.magnifyingglass")
@@ -109,14 +125,6 @@ struct HomeworkDetailView: View {
                 store.updateHomework(current)
             }
         )
-        let dueBinding = Binding<Date>(
-            get: { store.item(for: item.id)?.dueDate ?? Date() },
-            set: { newVal in
-                guard var current = store.item(for: item.id) else { return }
-                current.dueDate = newVal
-                store.updateHomework(current)
-            }
-        )
         let priorityBinding = Binding<HomeworkPriority>(
             get: { store.item(for: item.id)?.priority ?? .medium },
             set: { newVal in
@@ -124,6 +132,19 @@ struct HomeworkDetailView: View {
                 current.priority = newVal
                 store.updateHomework(current)
             }
+        )
+        let locationBinding = Binding<String>(
+            get: { store.item(for: item.id)?.location ?? "" },
+            set: { newVal in
+                guard var current = store.item(for: item.id) else { return }
+                current.location = newVal
+                store.updateHomework(current)
+            }
+        )
+        let activeConflicts = ScheduleCalculator.conflictsForHomework(
+            item,
+            scheduleEntries: store.scheduleEntries,
+            settings: store.scheduleSettings
         )
 
         return VStack(alignment: .leading, spacing: 11) {
@@ -163,6 +184,26 @@ struct HomeworkDetailView: View {
                 }
             }
 
+            VStack(alignment: .leading, spacing: 4) {
+                Text("地点 / 位置")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Image(systemName: "mappin.and.ellipse")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    TextField("选填（如：金岸食堂、十教201）", text: locationBinding)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12.5))
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.primary.opacity(0.05))
+                )
+            }
+
             VStack(alignment: .leading, spacing: 10) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("开始时间")
@@ -175,18 +216,14 @@ struct HomeworkDetailView: View {
                                 selection: Binding(
                                     get: { store.item(for: item.id)?.startDate ?? startDate },
                                     set: { newVal in
-                                        guard var current = store.item(for: item.id) else { return }
-                                        current.startDate = newVal
-                                        store.updateHomework(current)
+                                        applyTimeChange(homeworkId: item.id) { $0.startDate = newVal }
                                     }
                                 ),
                                 displayedComponents: [.date, .hourAndMinute]
                             )
                             .labelsHidden()
                             Button("清除") {
-                                guard var current = store.item(for: item.id) else { return }
-                                current.startDate = nil
-                                store.updateHomework(current)
+                                applyTimeChange(homeworkId: item.id) { $0.startDate = nil }
                             }
                             .font(.system(size: 11, weight: .medium))
                             .buttonStyle(.glass)
@@ -195,10 +232,9 @@ struct HomeworkDetailView: View {
                                 .font(.system(size: 12))
                                 .foregroundStyle(.tertiary)
                             Button("设置开始时间") {
-                                guard var current = store.item(for: item.id) else { return }
-                                let defaultStart = current.dueDate.map { $0.addingTimeInterval(-3600 * 2) } ?? Date()
-                                current.startDate = defaultStart
-                                store.updateHomework(current)
+                                applyTimeChange(homeworkId: item.id) { current in
+                                    current.startDate = current.dueDate.map { $0.addingTimeInterval(-3600 * 2) } ?? Date()
+                                }
                             }
                             .font(.system(size: 11, weight: .medium))
                             .buttonStyle(.glass)
@@ -211,18 +247,33 @@ struct HomeworkDetailView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                     HStack(spacing: 8) {
-                        if store.item(for: item.id)?.dueDate != nil {
-                            DatePicker("", selection: dueBinding, displayedComponents: [.date, .hourAndMinute])
-                                .labelsHidden()
+                        if let currentDue = store.item(for: item.id)?.dueDate {
+                            DatePicker(
+                                "",
+                                selection: Binding(
+                                    get: { store.item(for: item.id)?.dueDate ?? currentDue },
+                                    set: { newVal in
+                                        applyTimeChange(homeworkId: item.id) { $0.dueDate = newVal }
+                                    }
+                                ),
+                                displayedComponents: [.date, .hourAndMinute]
+                            )
+                            .labelsHidden()
                             Button("+1 天") {
-                                store.postponeHomework(id: item.id, byDays: 1)
+                                applyTimeChange(homeworkId: item.id) { current in
+                                    let cal = Calendar.current
+                                    if let d = current.dueDate, let nextD = cal.date(byAdding: .day, value: 1, to: d) {
+                                        current.dueDate = nextD
+                                    }
+                                    if let s = current.startDate, let nextS = cal.date(byAdding: .day, value: 1, to: s) {
+                                        current.startDate = nextS
+                                    }
+                                }
                             }
                             .font(.system(size: 11, weight: .medium))
                             .buttonStyle(.glass)
                             Button("清除") {
-                                guard var current = store.item(for: item.id) else { return }
-                                current.dueDate = nil
-                                store.updateHomework(current)
+                                applyTimeChange(homeworkId: item.id) { $0.dueDate = nil }
                             }
                             .font(.system(size: 11, weight: .medium))
                             .buttonStyle(.glass)
@@ -231,15 +282,37 @@ struct HomeworkDetailView: View {
                                 .font(.system(size: 12))
                                 .foregroundStyle(.tertiary)
                             Button("设置截止时间") {
-                                guard var current = store.item(for: item.id) else { return }
-                                let defaultDue = current.startDate.map { $0.addingTimeInterval(3600 * 2) } ?? QuickDateOption.tomorrow.resolveDate()
-                                current.dueDate = defaultDue
-                                store.updateHomework(current)
+                                applyTimeChange(homeworkId: item.id) { current in
+                                    current.dueDate = current.startDate.map { $0.addingTimeInterval(3600 * 2) } ?? QuickDateOption.tomorrow.resolveDate()
+                                }
                             }
                             .font(.system(size: 11, weight: .medium))
                             .buttonStyle(.glass)
                         }
                     }
+                }
+
+                if !activeConflicts.isEmpty {
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(activeConflicts.prefix(3)) { conflict in
+                            HStack(alignment: .top, spacing: 5) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(Color(hex: "#FF9438"))
+                                    .padding(.top, 1.5)
+                                Text(conflict.summaryDescription)
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(Color(hex: "#FF9438"))
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color(hex: "#FF9438").opacity(0.12))
+                    )
                 }
             }
         }
@@ -549,6 +622,33 @@ struct HomeworkDetailView: View {
         case .localFile:
             let fileURL = URL(fileURLWithPath: att.location)
             NSWorkspace.shared.open(fileURL)
+        }
+    }
+
+    private func applyTimeChange(homeworkId: UUID, mutate: (inout HomeworkItem) -> Void) {
+        guard let before = store.item(for: homeworkId) else { return }
+        let oldConflictIds = Set(
+            ScheduleCalculator.conflictsForHomework(
+                before,
+                scheduleEntries: store.scheduleEntries,
+                settings: store.scheduleSettings
+            ).map(\.id)
+        )
+        var after = before
+        mutate(&after)
+        let newConflicts = ScheduleCalculator.conflictsForHomework(
+            after,
+            scheduleEntries: store.scheduleEntries,
+            settings: store.scheduleSettings
+        )
+        let newlyAdded = newConflicts.filter { !oldConflictIds.contains($0.id) }
+        store.updateHomework(after)
+
+        if !newlyAdded.isEmpty {
+            rollbackItemSnapshot = before
+            let lines = newlyAdded.prefix(3).map { "• \($0.summaryDescription)" }.joined(separator: "\n")
+            conflictAlertMessage = "调整后的时间与已有课程冲突：\n\(lines)"
+            showConflictAlert = true
         }
     }
 }
