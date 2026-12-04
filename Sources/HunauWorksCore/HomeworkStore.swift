@@ -433,6 +433,7 @@ public final class HomeworkStore {
                 subtasks: subtasks,
                 isCompleted: false,
                 createdAt: now,
+                customReminderMinutes: hw.customReminderMinutes,
                 isSample: false
             )
             items.append(item)

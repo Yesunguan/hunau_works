@@ -1165,6 +1165,139 @@ enum HunauWorksTestRunner {
             try assertEqual(store.item(for: hw2.id)?.title, "英语作文初稿")
         }
 
+        run("手动条目识别强化：相似度防重与转更新、ref 交叉校验及自定义提醒修改") {
+            let tempDir = try makeTempDir()
+            defer { try? FileManager.default.removeItem(at: tempDir) }
+            let store = HomeworkStore(persistence: PersistenceService(fileURL: tempDir.appendingPathComponent("sim.json")))
+            store.clearSampleItems()
+
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = try unwrap(TimeZone(secondsFromGMT: 8 * 3600))
+            let now = try unwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 4, hour: 17, minute: 30)))
+
+            let manualDue = try unwrap(AIPlanValidator.parseLocalDate("2026-12-05T23:59", calendar: calendar))
+            let manualEvent = try unwrap(
+                store.addHomework(
+                    title: "12月5日金岸食堂，暖冬计划，加志愿时长",
+                    courseId: store.courses[4].id,
+                    dueDate: manualDue,
+                    priority: .medium,
+                    notes: "手动设置",
+                    now: now
+                )
+            )
+            let chapter6 = try unwrap(
+                store.addHomework(
+                    title: "高数第6章习题",
+                    courseId: store.courses[0].id,
+                    dueDate: manualDue.addingTimeInterval(24 * 3600),
+                    now: now
+                )
+            )
+
+            let prompts = AIPlanPromptBuilder.build(
+                userInput: "暖冬计划改为15:30开始18:30结束，提前3小时提醒",
+                courses: store.courses,
+                existingItems: store.items,
+                existingSchedule: [],
+                scheduleSettings: store.scheduleSettings,
+                now: now,
+                calendar: calendar
+            )
+            // User prompt now carries the active ref index directly beside user instructions + notes
+            try assertTrue(prompts.userPrompt.contains("[H1] 12月5日金岸食堂，暖冬计划，加志愿时长"), "userPrompt must inline H1")
+            try assertTrue(prompts.userPrompt.contains("备注：手动设置"), "prompt must expose existing notes")
+            try assertEqual(prompts.referenceIndex.homeworkByRef["H2"]?.id, chapter6.id)
+
+            // 1. If AI mistakenly emits a renamed NEW homework instead of updating manualEvent, validator catches similarity & stops silent duplicate
+            let accidentalDuplicateJSON = """
+            {
+              "homework": [
+                {
+                  "title": "暖冬计划（金岸食堂，加志愿时长）",
+                  "course": "实验实践",
+                  "due": "2026-12-05T18:30",
+                  "priority": "medium",
+                  "notes": "开始时间15:30，结束时间18:30",
+                  "reminderMinutes": [180, 30]
+                },
+                {
+                  "title": "高数第7章习题",
+                  "course": "数学",
+                  "due": "2026-12-09T23:59",
+                  "priority": "medium"
+                }
+              ],
+              "homeworkUpdates": []
+            }
+            """
+            var dupDraft = try AIPlanValidator.validate(
+                rawJSON: accidentalDuplicateJSON,
+                originalInput: "暖冬计划改为15:30到18:30，并新增高数第7章习题",
+                courses: store.courses,
+                existingItems: store.items,
+                existingSchedule: [],
+                scheduleSettings: store.scheduleSettings,
+                referenceIndex: prompts.referenceIndex,
+                notificationsMuted: true,
+                now: now,
+                calendar: calendar
+            )
+            // First item matched similar manualEvent -> flags warning; second item (第7章 vs 第6章) has 0 warnings!
+            try assertTrue(dupDraft.hasAnyWarning, "similar manual item must flag review warning instead of silently duplicating")
+            try assertEqual(dupDraft.homework[0].similarExistingItem?.id, manualEvent.id)
+            try assertEqual(dupDraft.homework[0].customReminderMinutes, [180, 30])
+            try assertEqual(dupDraft.homework[1].similarExistingItem, nil)
+            try assertEqual(dupDraft.homework[1].warnings.count, 0)
+            try assertTrue(dupDraft.clarifications.contains { $0.contains("静音") }, "must warn when notificationsMuted is true")
+
+            // 1-click convert in review UI merges onto manualEvent cleanly without leaving duplicates
+            let convertedUpdate = dupDraft.homework.removeFirst().convertedToUpdate(targeting: manualEvent, courses: store.courses)
+            dupDraft.homeworkUpdates.append(convertedUpdate)
+            let convertReceipt = store.applyAIPlanDraft(dupDraft, now: now)
+            try assertEqual(store.items.count, 3) // manualEvent (updated) + chapter6 + 高数第7章习题
+            try assertEqual(convertReceipt.updatedHomeworkTitles, ["暖冬计划（金岸食堂，加志愿时长）"])
+            try assertEqual(convertReceipt.homeworkTitles, ["高数第7章习题"])
+            let updatedManual = try unwrap(store.item(for: manualEvent.id))
+            try assertEqual(updatedManual.customReminderMinutes, [180, 30])
+            try assertEqual(updatedManual.notes, "开始时间15:30，结束时间18:30")
+
+            // Undo restores original manual title & nil reminder
+            store.undoAIPlanApply(convertReceipt)
+            let reverted = try unwrap(store.item(for: manualEvent.id))
+            try assertEqual(reverted.title, "12月5日金岸食堂，暖冬计划，加志愿时长")
+            try assertEqual(reverted.customReminderMinutes, nil)
+
+            // 2. Contradictory ref ("H2" chapter6) + targetTitle ("暖冬计划") resolves to manualEvent with ambiguity warning
+            let mismatchRefJSON = """
+            {
+              "homeworkUpdates": [
+                {
+                  "ref": "H2",
+                  "targetTitle": "暖冬计划",
+                  "action": "update",
+                  "muteReminder": true,
+                  "reason": "静音该条通知"
+                }
+              ]
+            }
+            """
+            let resolvedMismatch = try AIPlanValidator.validate(
+                rawJSON: mismatchRefJSON,
+                originalInput: "把暖冬计划的通知关掉",
+                courses: store.courses,
+                existingItems: store.items,
+                existingSchedule: [],
+                scheduleSettings: store.scheduleSettings,
+                referenceIndex: prompts.referenceIndex,
+                now: now,
+                calendar: calendar
+            )
+            try assertEqual(resolvedMismatch.homeworkUpdates.first?.originalItem.id, manualEvent.id)
+            try assertTrue(resolvedMismatch.hasAnyWarning, "hallucinated ref cross-check mismatch must warn")
+            try assertEqual(resolvedMismatch.homeworkUpdates.first?.updatedCustomReminderMinutes, [])
+        }
+
         print("Test Summary: \(counter.passed) passed, \(counter.failed) failed.")
         if counter.failed > 0 {
             exit(1)

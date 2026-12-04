@@ -94,7 +94,8 @@ public final class AIPlanCoordinator {
                     courses: coursesSnapshot,
                     existingItems: itemsSnapshot,
                     existingSchedule: scheduleSnapshot,
-                    scheduleSettings: scheduleSettingsSnapshot
+                    scheduleSettings: scheduleSettingsSnapshot,
+                    notificationsMuted: self.store.settings.notificationsMuted
                 )
                 guard !Task.isCancelled else { return }
                 self.isAnalyzing = false

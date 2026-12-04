@@ -572,6 +572,17 @@ struct AIPlanReviewView: View {
                 }
             }
 
+            if let reminderText = item.reminderSummaryText {
+                HStack(spacing: 5) {
+                    Image(systemName: "bell.badge")
+                        .font(.system(size: 10))
+                        .foregroundStyle(Color(hex: "#60A5FA"))
+                    Text(reminderText)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Color(hex: "#60A5FA"))
+                }
+            }
+
             if !item.notes.isEmpty {
                 Text("备注：\(item.notes)")
                     .font(.system(size: 11))
@@ -580,6 +591,20 @@ struct AIPlanReviewView: View {
 
             ForEach(item.warnings) { warn in
                 warningBadge(warn.message)
+            }
+
+            if let existingMatch = item.similarExistingItem {
+                HStack(spacing: 8) {
+                    Button {
+                        convertNewHomeworkToUpdate(draftId: item.id, existing: existingMatch)
+                    } label: {
+                        Label("改为更新原待办「\(existingMatch.title)」", systemImage: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .buttonStyle(.glassProminent)
+                    .tint(Color(hex: "#8B5CF6"))
+                }
+                .padding(.top, 2)
             }
         }
         .padding(11)
@@ -895,5 +920,14 @@ struct AIPlanReviewView: View {
             )
         }
         scUpd.wrappedValue.warnings = preserved
+    }
+
+    private func convertNewHomeworkToUpdate(draftId: UUID, existing: HomeworkItem) {
+        guard let idx = draft.homework.firstIndex(where: { $0.id == draftId }) else { return }
+        let removed = draft.homework.remove(at: idx)
+        if !draft.homeworkUpdates.contains(where: { $0.originalItem.id == existing.id }) {
+            let converted = removed.convertedToUpdate(targeting: existing, courses: store.courses)
+            draft.homeworkUpdates.insert(converted, at: 0)
+        }
     }
 }

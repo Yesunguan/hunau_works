@@ -14,6 +14,8 @@ public struct AIRawHomeworkItem: Codable, Equatable, Sendable {
     public var priority: String?
     public var subtasks: [String]
     public var notes: String?
+    public var reminderMinutes: [Int]?
+    public var muteReminder: Bool?
 
     enum CodingKeys: String, CodingKey {
         case title
@@ -22,6 +24,8 @@ public struct AIRawHomeworkItem: Codable, Equatable, Sendable {
         case priority
         case subtasks
         case notes
+        case reminderMinutes
+        case muteReminder
     }
 
     public init(
@@ -30,7 +34,9 @@ public struct AIRawHomeworkItem: Codable, Equatable, Sendable {
         due: String? = nil,
         priority: String? = nil,
         subtasks: [String] = [],
-        notes: String? = nil
+        notes: String? = nil,
+        reminderMinutes: [Int]? = nil,
+        muteReminder: Bool? = nil
     ) {
         self.title = title
         self.course = course
@@ -38,6 +44,8 @@ public struct AIRawHomeworkItem: Codable, Equatable, Sendable {
         self.priority = priority
         self.subtasks = subtasks
         self.notes = notes
+        self.reminderMinutes = reminderMinutes
+        self.muteReminder = muteReminder
     }
 
     public init(from decoder: Decoder) throws {
@@ -48,6 +56,8 @@ public struct AIRawHomeworkItem: Codable, Equatable, Sendable {
         self.priority = try c.decodeIfPresent(String.self, forKey: .priority)
         self.subtasks = try c.decodeIfPresent([String].self, forKey: .subtasks) ?? []
         self.notes = try c.decodeIfPresent(String.self, forKey: .notes)
+        self.reminderMinutes = try c.decodeIfPresent([Int].self, forKey: .reminderMinutes)
+        self.muteReminder = try c.decodeIfPresent(Bool.self, forKey: .muteReminder)
     }
 }
 
@@ -128,6 +138,8 @@ public struct AIRawHomeworkUpdate: Codable, Equatable, Sendable {
     public var addSubtasks: [String]
     public var completeSubtasks: [String]
     public var removeSubtasks: [String]
+    public var reminderMinutes: [Int]?
+    public var muteReminder: Bool?
     public var reason: String?
 
     enum CodingKeys: String, CodingKey {
@@ -143,6 +155,8 @@ public struct AIRawHomeworkUpdate: Codable, Equatable, Sendable {
         case addSubtasks
         case completeSubtasks
         case removeSubtasks
+        case reminderMinutes
+        case muteReminder
         case reason
     }
 
@@ -159,6 +173,8 @@ public struct AIRawHomeworkUpdate: Codable, Equatable, Sendable {
         addSubtasks: [String] = [],
         completeSubtasks: [String] = [],
         removeSubtasks: [String] = [],
+        reminderMinutes: [Int]? = nil,
+        muteReminder: Bool? = nil,
         reason: String? = nil
     ) {
         self.ref = ref
@@ -173,6 +189,8 @@ public struct AIRawHomeworkUpdate: Codable, Equatable, Sendable {
         self.addSubtasks = addSubtasks
         self.completeSubtasks = completeSubtasks
         self.removeSubtasks = removeSubtasks
+        self.reminderMinutes = reminderMinutes
+        self.muteReminder = muteReminder
         self.reason = reason
     }
 
@@ -190,6 +208,8 @@ public struct AIRawHomeworkUpdate: Codable, Equatable, Sendable {
         self.addSubtasks = try c.decodeIfPresent([String].self, forKey: .addSubtasks) ?? []
         self.completeSubtasks = try c.decodeIfPresent([String].self, forKey: .completeSubtasks) ?? []
         self.removeSubtasks = try c.decodeIfPresent([String].self, forKey: .removeSubtasks) ?? []
+        self.reminderMinutes = try c.decodeIfPresent([Int].self, forKey: .reminderMinutes)
+        self.muteReminder = try c.decodeIfPresent(Bool.self, forKey: .muteReminder)
         self.reason = try c.decodeIfPresent(String.self, forKey: .reason)
     }
 }
@@ -385,6 +405,8 @@ public struct AIHomeworkDraft: Identifiable, Equatable, Sendable {
     public var priority: HomeworkPriority
     public var subtasks: [String]
     public var notes: String
+    public var customReminderMinutes: [Int]?
+    public var similarExistingItem: HomeworkItem?
     public var warnings: [AIPlanWarning]
 
     public init(
@@ -396,6 +418,8 @@ public struct AIHomeworkDraft: Identifiable, Equatable, Sendable {
         priority: HomeworkPriority = .medium,
         subtasks: [String] = [],
         notes: String = "",
+        customReminderMinutes: [Int]? = nil,
+        similarExistingItem: HomeworkItem? = nil,
         warnings: [AIPlanWarning] = []
     ) {
         self.id = id
@@ -406,7 +430,50 @@ public struct AIHomeworkDraft: Identifiable, Equatable, Sendable {
         self.priority = priority
         self.subtasks = subtasks
         self.notes = notes
+        self.customReminderMinutes = customReminderMinutes
+        self.similarExistingItem = similarExistingItem
         self.warnings = warnings
+    }
+
+    public var reminderSummaryText: String? {
+        guard let customReminderMinutes else { return nil }
+        if customReminderMinutes.isEmpty { return "已静音提醒" }
+        let labels = customReminderMinutes.sorted(by: >).map { UrgencyCalculator.leadTimeLabel(minutes: $0) }
+        return "提前 " + labels.joined(separator: " / ") + "提醒"
+    }
+
+    /// Converts a new-homework draft that matched an existing item into an in-place update draft.
+    public func convertedToUpdate(targeting existing: HomeworkItem, courses: [Course] = []) -> AIHomeworkUpdateDraft {
+        let mergedNotes: String = {
+            let trimmedNew = notes.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmedNew.isEmpty { return existing.notes }
+            return trimmedNew
+        }()
+        let resolvedCourse: AICourseResolution = {
+            if case .unassigned = courseResolution,
+               let cid = existing.courseId,
+               let cName = courses.first(where: { $0.id == cid })?.name {
+                return .matchedExact(courseId: cid, courseName: cName)
+            }
+            return courseResolution
+        }()
+        let cleanedWarnings = warnings.filter {
+            !$0.message.contains("疑似") && !$0.message.contains("相似") && !$0.message.contains("重复")
+        }
+        return AIHomeworkUpdateDraft(
+            isSelected: true,
+            originalItem: existing,
+            action: .update,
+            updatedTitle: title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? existing.title : title,
+            updatedCourseResolution: resolvedCourse,
+            updatedDueDate: dueDate,
+            updatedPriority: priority,
+            updatedNotes: mergedNotes,
+            addedSubtasks: subtasks,
+            updatedCustomReminderMinutes: customReminderMinutes ?? existing.customReminderMinutes,
+            reason: "转为更新已有待办「\(existing.title)」",
+            warnings: cleanedWarnings
+        )
     }
 }
 
@@ -527,6 +594,7 @@ public struct AIHomeworkUpdateDraft: Identifiable, Equatable, Sendable {
     public var addedSubtasks: [String]
     public var completedSubtaskTitles: [String]
     public var removedSubtaskTitles: [String]
+    public var updatedCustomReminderMinutes: [Int]?
     public var reason: String
     public var warnings: [AIPlanWarning]
 
@@ -543,6 +611,7 @@ public struct AIHomeworkUpdateDraft: Identifiable, Equatable, Sendable {
         addedSubtasks: [String] = [],
         completedSubtaskTitles: [String] = [],
         removedSubtaskTitles: [String] = [],
+        updatedCustomReminderMinutes: [Int]? = nil,
         reason: String = "",
         warnings: [AIPlanWarning] = []
     ) {
@@ -558,6 +627,7 @@ public struct AIHomeworkUpdateDraft: Identifiable, Equatable, Sendable {
         self.addedSubtasks = addedSubtasks
         self.completedSubtaskTitles = completedSubtaskTitles
         self.removedSubtaskTitles = removedSubtaskTitles
+        self.updatedCustomReminderMinutes = updatedCustomReminderMinutes
         self.reason = reason
         self.warnings = warnings
     }
@@ -571,6 +641,7 @@ public struct AIHomeworkUpdateDraft: Identifiable, Equatable, Sendable {
         next.dueDate = updatedDueDate
         next.priority = updatedPriority
         next.notes = updatedNotes.trimmingCharacters(in: .whitespacesAndNewlines)
+        next.customReminderMinutes = updatedCustomReminderMinutes
 
         switch action {
         case .complete:
@@ -649,6 +720,9 @@ public struct AIHomeworkUpdateDraft: Identifiable, Equatable, Sendable {
         if updatedNotes.trimmingCharacters(in: .whitespacesAndNewlines) != originalItem.notes.trimmingCharacters(in: .whitespacesAndNewlines) {
             lines.append(updatedNotes.isEmpty ? "清空备注" : "备注更新为：\(updatedNotes)")
         }
+        if updatedCustomReminderMinutes != originalItem.customReminderMinutes {
+            lines.append("提醒：\(Self.describeReminders(originalItem.customReminderMinutes)) → \(Self.describeReminders(updatedCustomReminderMinutes))")
+        }
         if !addedSubtasks.isEmpty {
             lines.append("新增子任务：\(addedSubtasks.joined(separator: "、"))")
         }
@@ -659,6 +733,12 @@ public struct AIHomeworkUpdateDraft: Identifiable, Equatable, Sendable {
             lines.append("移除子任务：\(removedSubtaskTitles.joined(separator: "、"))")
         }
         return lines
+    }
+
+    private static func describeReminders(_ minutes: [Int]?) -> String {
+        guard let minutes else { return "全局默认" }
+        if minutes.isEmpty { return "已静音" }
+        return "提前 " + minutes.sorted(by: >).map { UrgencyCalculator.leadTimeLabel(minutes: $0) }.joined(separator: "/")
     }
 }
 

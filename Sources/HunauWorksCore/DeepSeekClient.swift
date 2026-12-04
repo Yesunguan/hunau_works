@@ -114,6 +114,7 @@ public struct DeepSeekClient: Sendable {
         existingItems: [HomeworkItem],
         existingSchedule: [ScheduleEntry],
         scheduleSettings: ScheduleSettings,
+        notificationsMuted: Bool = false,
         now: Date = Date(),
         calendar: Calendar = .current
     ) async throws -> AIPlanDraft {
@@ -162,6 +163,7 @@ public struct DeepSeekClient: Sendable {
                         existingSchedule: existingSchedule,
                         scheduleSettings: scheduleSettings,
                         referenceIndex: prompts.referenceIndex,
+                        notificationsMuted: notificationsMuted,
                         now: now,
                         calendar: calendar
                     )

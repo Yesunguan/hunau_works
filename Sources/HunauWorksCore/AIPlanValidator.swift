@@ -88,6 +88,7 @@ public enum AIPlanValidator {
         existingSchedule: [ScheduleEntry],
         scheduleSettings: ScheduleSettings,
         referenceIndex: AIPlanReferenceIndex = .empty,
+        notificationsMuted: Bool = false,
         now: Date = Date(),
         calendar: Calendar = .current
     ) throws -> AIPlanDraft {
@@ -100,6 +101,7 @@ public enum AIPlanValidator {
             existingSchedule: existingSchedule,
             scheduleSettings: scheduleSettings,
             referenceIndex: referenceIndex,
+            notificationsMuted: notificationsMuted,
             now: now,
             calendar: calendar
         )
@@ -113,6 +115,7 @@ public enum AIPlanValidator {
         existingSchedule: [ScheduleEntry],
         scheduleSettings: ScheduleSettings,
         referenceIndex: AIPlanReferenceIndex = .empty,
+        notificationsMuted: Bool = false,
         now: Date = Date(),
         calendar: Calendar = .current
     ) -> AIPlanDraft {
@@ -122,6 +125,19 @@ public enum AIPlanValidator {
         var hwUpdateDrafts: [AIHomeworkUpdateDraft] = []
         var scheduleUpdateDrafts: [AIScheduleUpdateDraft] = []
         var colorOffset = courses.count + existingSchedule.count
+        var requestedActiveReminderNotification = false
+
+        // Track IDs explicitly targeted by homeworkUpdates so we don't flag update-related entries unexpectedly
+        let explicitlyUpdatedIds = Set(
+            response.homeworkUpdates.compactMap { raw -> UUID? in
+                resolveHomeworkTarget(
+                    ref: raw.ref,
+                    targetTitle: raw.targetTitle,
+                    referenceIndex: referenceIndex,
+                    existingItems: existingItems
+                ).item?.id
+            }
+        )
 
         // 1. Validate homework items
         for (idx, raw) in response.homework.enumerated() {
@@ -166,15 +182,26 @@ public enum AIPlanValidator {
                 )
             }
 
-            let normalizedTitle = normalizeComparisonText(title)
-            let duplicateExisting = existingItems.first { item in
-                guard !item.isCompleted else { return false }
-                let existingNorm = normalizeComparisonText(item.title)
-                let sameTitle = existingNorm == normalizedTitle
-                let sameDay = calendar.isDate(item.dueDate, inSameDayAs: dueDate)
-                return sameTitle && sameDay
+            let parsedReminders = resolveCustomReminders(
+                reminderMinutes: raw.reminderMinutes,
+                muteReminder: raw.muteReminder,
+                fallbackExisting: nil
+            )
+            if let parsedReminders, !parsedReminders.isEmpty {
+                requestedActiveReminderNotification = true
             }
-            if let dup = duplicateExisting {
+
+            // Smart duplicate / similar-existing-item check (prevents silent duplicates of manually-created items!)
+            let normalizedTitle = normalizeComparisonText(title)
+            var matchedSimilarItem: HomeworkItem? = nil
+
+            let exactSameDayDup = existingItems.first { item in
+                guard !item.isCompleted else { return false }
+                return normalizeComparisonText(item.title) == normalizedTitle
+                    && calendar.isDate(item.dueDate, inSameDayAs: dueDate)
+            }
+            if let dup = exactSameDayDup {
+                matchedSimilarItem = dup
                 warnings.append(
                     AIPlanWarning(
                         message: "与已有待办「\(dup.title)」同一天截止且标题相同，疑似重复",
@@ -189,6 +216,17 @@ public enum AIPlanValidator {
                     AIPlanWarning(
                         message: "与本次解析的「\(batchDup.title)」重复",
                         isBlockingByDefault: true
+                    )
+                )
+            } else if let similar = findSimilarExistingHomework(
+                proposedTitle: title,
+                existingItems: existingItems.filter { !explicitlyUpdatedIds.contains($0.id) }
+            ) {
+                matchedSimilarItem = similar
+                warnings.append(
+                    AIPlanWarning(
+                        message: "与已有待办「\(similar.title)」高度相似（如要修改原记录，可点下方转为更新）",
+                        isBlockingByDefault: false
                     )
                 )
             }
@@ -209,6 +247,8 @@ public enum AIPlanValidator {
                     priority: priority,
                     subtasks: cleanSubtasks,
                     notes: cleanNotes,
+                    customReminderMinutes: parsedReminders,
+                    similarExistingItem: matchedSimilarItem,
                     warnings: warnings
                 )
             )
@@ -473,6 +513,15 @@ public enum AIPlanValidator {
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
 
+            let nextCustomReminders = resolveCustomReminders(
+                reminderMinutes: raw.reminderMinutes,
+                muteReminder: raw.muteReminder,
+                fallbackExisting: original.customReminderMinutes
+            )
+            if (raw.reminderMinutes != nil && !(raw.reminderMinutes?.isEmpty ?? true)) || raw.muteReminder == false {
+                requestedActiveReminderNotification = true
+            }
+
             let defaultSelected = !warnings.contains(where: \.isBlockingByDefault)
             hwUpdateDrafts.append(
                 AIHomeworkUpdateDraft(
@@ -487,6 +536,7 @@ public enum AIPlanValidator {
                     addedSubtasks: addSubtasks,
                     completedSubtaskTitles: completeSubtasks,
                     removedSubtaskTitles: removeSubtasks,
+                    updatedCustomReminderMinutes: nextCustomReminders,
                     reason: (raw.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
                     warnings: warnings
                 )
@@ -644,9 +694,13 @@ public enum AIPlanValidator {
             scheduleUpdateDrafts.append(finalized)
         }
 
-        let cleanClarifications = response.clarifications
+        var cleanClarifications = response.clarifications
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
+
+        if notificationsMuted && requestedActiveReminderNotification {
+            cleanClarifications.append("提示：当前全局系统通知处于静音状态，若需要按时弹窗，请在菜单栏或设置中取消静音。")
+        }
 
         return AIPlanDraft(
             originalInput: originalInput,
@@ -721,6 +775,132 @@ public enum AIPlanValidator {
         }
     }
 
+    private static func resolveCustomReminders(
+        reminderMinutes: [Int]?,
+        muteReminder: Bool?,
+        fallbackExisting: [Int]?
+    ) -> [Int]? {
+        if muteReminder == true {
+            return []
+        }
+        if let mins = reminderMinutes {
+            let clean = Array(Set(mins.map { max(0, min(10080, $0)) })).sorted(by: >)
+            if !clean.isEmpty {
+                return clean
+            }
+            if muteReminder == false {
+                return nil
+            }
+            return []
+        }
+        if muteReminder == false {
+            return nil
+        }
+        return fallbackExisting
+    }
+
+    private static func findSimilarExistingHomework(
+        proposedTitle: String,
+        existingItems: [HomeworkItem]
+    ) -> HomeworkItem? {
+        let activeItems = existingItems.filter { !$0.isCompleted }
+        guard !activeItems.isEmpty else { return nil }
+
+        var bestItem: HomeworkItem? = nil
+        var bestScore: Double = 0.0
+
+        for item in activeItems {
+            let score = titleSimilarityScore(proposedTitle, item.title)
+            if score >= 0.55 && score > bestScore {
+                bestScore = score
+                bestItem = item
+            }
+        }
+        return bestItem
+    }
+
+    public static func titleSimilarityScore(_ lhs: String, _ rhs: String) -> Double {
+        let normA = normalizeComparisonText(lhs)
+        let normB = normalizeComparisonText(rhs)
+        guard !normA.isEmpty, !normB.isEmpty else { return 0 }
+        if normA == normB { return 1.0 }
+
+        // If both titles explicitly carry different numeric/ordinal chapter identifiers (e.g. 第6章 vs 第7章, 1 vs 2), treat as distinct items
+        let digitsA = extractDigitsAndOrdinals(normA)
+        let digitsB = extractDigitsAndOrdinals(normB)
+        if !digitsA.isEmpty && !digitsB.isEmpty && digitsA != digitsB {
+            // Only collide if date prefixes differed while actual non-date core is nearly identical
+            let coreOnlyA = extractDistinctiveCore(lhs)
+            let coreOnlyB = extractDistinctiveCore(rhs)
+            if coreOnlyA != coreOnlyB {
+                return 0.0
+            }
+        }
+
+        let coreA = extractDistinctiveCore(lhs)
+        let coreB = extractDistinctiveCore(rhs)
+        guard coreA.count >= 2, coreB.count >= 2 else {
+            return 0.0
+        }
+        if coreA == coreB { return 0.96 }
+        if min(coreA.count, coreB.count) >= 3 && (coreA.contains(coreB) || coreB.contains(coreA)) {
+            return max(0.75, diceBigramSimilarity(coreA, coreB))
+        }
+        return diceBigramSimilarity(coreA, coreB)
+    }
+
+    private static func extractDigitsAndOrdinals(_ text: String) -> [String] {
+        // Ignore calendar dates (e.g. 12月5日) when comparing assignment numbers
+        let withoutDates = text.replacingOccurrences(
+            of: #"(\d{4}年)?\d{1,2}月\d{1,2}[日号]?"#,
+            with: "",
+            options: .regularExpression
+        )
+        let nsRange = NSRange(withoutDates.startIndex..<withoutDates.endIndex, in: withoutDates)
+        guard let regex = try? NSRegularExpression(pattern: #"\d+|第[一二三四五六七八九十百]+[章节次周回讲篇部]?"#) else {
+            return []
+        }
+        return regex.matches(in: withoutDates, range: nsRange).compactMap { match in
+            Range(match.range, in: withoutDates).map { String(withoutDates[$0]) }
+        }
+    }
+
+    private static func extractDistinctiveCore(_ raw: String) -> String {
+        var s = raw.lowercased()
+        s = s.replacingOccurrences(of: #"(\d{4}年)?\d{1,2}月\d{1,2}[日号]?"#, with: "", options: .regularExpression)
+        s = s.replacingOccurrences(of: #"\b\d{1,2}[./-]\d{1,2}\b"#, with: "", options: .regularExpression)
+
+        // Keep only letters and digits (strips spaces, commas, Chinese punctuation, emojis like ➕)
+        s = String(s.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) })
+
+        for filler in ["作业", "待办", "任务", "报告", "网课", "线上", "线下", "提交", "还有", "的"] {
+            s = s.replacingOccurrences(of: filler, with: "")
+        }
+        return s
+    }
+
+    private static func diceBigramSimilarity(_ a: String, _ b: String) -> Double {
+        let charsA = Array(a)
+        let charsB = Array(b)
+        guard charsA.count >= 2, charsB.count >= 2 else {
+            return a == b ? 1.0 : 0.0
+        }
+        var bigramsA: [String: Int] = [:]
+        for i in 0..<(charsA.count - 1) {
+            let g = String(charsA[i...i+1])
+            bigramsA[g, default: 0] += 1
+        }
+        var intersection = 0
+        for i in 0..<(charsB.count - 1) {
+            let g = String(charsB[i...i+1])
+            if let cnt = bigramsA[g], cnt > 0 {
+                intersection += 1
+                bigramsA[g] = cnt - 1
+            }
+        }
+        return Double(2 * intersection) / Double((charsA.count - 1) + (charsB.count - 1))
+    }
+
     private static func resolveHomeworkTarget(
         ref: String?,
         targetTitle: String?,
@@ -730,13 +910,35 @@ public enum AIPlanValidator {
         if let rawRef = ref?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
            !rawRef.isEmpty,
            let exactRefItem = referenceIndex.homeworkByRef[rawRef] {
+            // Cross-check against targetTitle when provided so a hallucinated ref doesn't edit the wrong item silently
+            if let hintTitle = targetTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !hintTitle.isEmpty {
+                let normHint = normalizeComparisonText(hintTitle)
+                let normRef = normalizeComparisonText(exactRefItem.title)
+                let directContain = normRef.contains(normHint) || normHint.contains(normRef)
+                if directContain || titleSimilarityScore(hintTitle, exactRefItem.title) >= 0.30 {
+                    return (exactRefItem, false, 1)
+                }
+                // Ref contradicts targetTitle -> search best targetTitle match across existingItems and ask user to confirm
+                let fallback = resolveHomeworkByTitle(hintTitle, existingItems: existingItems)
+                if let matched = fallback.item {
+                    return (matched, true, max(1, fallback.candidateCount))
+                }
+            }
             return (exactRefItem, false, 1)
         }
 
-        let needle = normalizeComparisonText(targetTitle ?? "")
-        guard !needle.isEmpty else {
+        guard let targetTitle, !targetTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return (nil, false, 0)
         }
+        return resolveHomeworkByTitle(targetTitle, existingItems: existingItems)
+    }
+
+    private static func resolveHomeworkByTitle(
+        _ targetTitle: String,
+        existingItems: [HomeworkItem]
+    ) -> (item: HomeworkItem?, ambiguousFallback: Bool, candidateCount: Int) {
+        let needle = normalizeComparisonText(targetTitle)
+        guard !needle.isEmpty else { return (nil, false, 0) }
 
         let exactMatches = existingItems.filter { normalizeComparisonText($0.title) == needle }
         if !exactMatches.isEmpty {
@@ -752,6 +954,19 @@ public enum AIPlanValidator {
             let activeFirst = fuzzyMatches.first(where: { !$0.isCompleted }) ?? fuzzyMatches[0]
             return (activeFirst, true, fuzzyMatches.count)
         }
+
+        let scoredMatches = existingItems
+            .map { (item: $0, score: titleSimilarityScore(targetTitle, $0.title)) }
+            .filter { $0.score >= 0.35 }
+            .sorted { lhs, rhs in
+                if lhs.item.isCompleted != rhs.item.isCompleted {
+                    return !lhs.item.isCompleted && rhs.item.isCompleted
+                }
+                return lhs.score > rhs.score
+            }
+        if let best = scoredMatches.first {
+            return (best.item, true, scoredMatches.count)
+        }
         return (nil, false, 0)
     }
 
@@ -764,13 +979,33 @@ public enum AIPlanValidator {
         if let rawRef = ref?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
            !rawRef.isEmpty,
            let exactRefEntry = referenceIndex.scheduleByRef[rawRef] {
+            if let hintCourse = targetCourse?.trimmingCharacters(in: .whitespacesAndNewlines), !hintCourse.isEmpty {
+                let normHint = normalizeComparisonText(hintCourse)
+                let normRef = normalizeComparisonText(exactRefEntry.courseName)
+                let directContain = normRef.contains(normHint) || normHint.contains(normRef)
+                if directContain || titleSimilarityScore(hintCourse, exactRefEntry.courseName) >= 0.30 {
+                    return (exactRefEntry, false, 1)
+                }
+                let fallback = resolveScheduleByCourse(hintCourse, existingSchedule: existingSchedule)
+                if let matched = fallback.entry {
+                    return (matched, true, max(1, fallback.candidateCount))
+                }
+            }
             return (exactRefEntry, false, 1)
         }
 
-        let needle = normalizeComparisonText(targetCourse ?? "")
-        guard !needle.isEmpty else {
+        guard let targetCourse, !targetCourse.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return (nil, false, 0)
         }
+        return resolveScheduleByCourse(targetCourse, existingSchedule: existingSchedule)
+    }
+
+    private static func resolveScheduleByCourse(
+        _ targetCourse: String,
+        existingSchedule: [ScheduleEntry]
+    ) -> (entry: ScheduleEntry?, ambiguousFallback: Bool, candidateCount: Int) {
+        let needle = normalizeComparisonText(targetCourse)
+        guard !needle.isEmpty else { return (nil, false, 0) }
 
         let exactMatches = existingSchedule.filter { normalizeComparisonText($0.courseName) == needle }
         if !exactMatches.isEmpty {

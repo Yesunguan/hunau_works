@@ -65,7 +65,7 @@
 
 ### 方式一：直接下载 DMG 安装包（推荐，无需安装 Xcode / CLT）
 
-1. 前往本仓库右侧 [**Releases 最新版本**](https://github.com/Yesunguan/hunau_works/releases/latest) 下载 `hunau_works-v1.3.0-macOS-arm64.dmg`。
+1. 前往本仓库右侧 [**Releases 最新版本**](https://github.com/Yesunguan/hunau_works/releases/latest) 下载 `hunau_works-v1.3.1-macOS-arm64.dmg`。
 2. 双击打开 `.dmg`，将 **「湘农作业.app」** 拖入 **「Applications（应用程序）」** 文件夹。
 3. **首次打开说明（必读）**：由于本开源软件使用本地临时签名、未进行付费 Apple Developer 公证，首次从浏览器下载后打开时若被 macOS Gatekeeper 提示“无法验证开发者 / 已损坏”，请任选其一放行（仅首次需要）：
    - **图形界面**：尝试打开一次后点关闭 → 打开「**系统设置 → 隐私与安全性**」→ 下拉点击「**仍要打开**」。

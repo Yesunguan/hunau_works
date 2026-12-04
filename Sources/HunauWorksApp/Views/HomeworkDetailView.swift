@@ -392,24 +392,43 @@ struct HomeworkDetailView: View {
 
     private func reminderOverrideSection(item: HomeworkItem) -> some View {
         let isMutedForItem = (item.customReminderMinutes == [])
-        return HStack {
-            Label("本条提醒", systemImage: isMutedForItem ? "bell.slash" : "bell.badge")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.secondary)
-            Spacer()
-            Toggle(
-                "静音此作业",
-                isOn: Binding(
-                    get: { store.item(for: item.id)?.customReminderMinutes == [] },
-                    set: { muted in
+        let hasCustomLeads = (item.customReminderMinutes.map { !$0.isEmpty } ?? false)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("本条提醒", systemImage: isMutedForItem ? "bell.slash" : "bell.badge")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Toggle(
+                    "静音此作业",
+                    isOn: Binding(
+                        get: { store.item(for: item.id)?.customReminderMinutes == [] },
+                        set: { muted in
+                            guard var current = store.item(for: item.id) else { return }
+                            current.customReminderMinutes = muted ? [] : nil
+                            store.updateHomework(current)
+                        }
+                    )
+                )
+                .toggleStyle(.switch)
+                .controlSize(.small)
+            }
+
+            if hasCustomLeads, let mins = item.customReminderMinutes {
+                HStack(spacing: 6) {
+                    Text("自定义：提前 \(mins.sorted(by: >).map { UrgencyCalculator.leadTimeLabel(minutes: $0) }.joined(separator: "、"))")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Color(hex: "#60A5FA"))
+                    Spacer()
+                    Button("恢复默认") {
                         guard var current = store.item(for: item.id) else { return }
-                        current.customReminderMinutes = muted ? [] : nil
+                        current.customReminderMinutes = nil
                         store.updateHomework(current)
                     }
-                )
-            )
-            .toggleStyle(.switch)
-            .controlSize(.small)
+                    .font(.system(size: 10.5))
+                    .buttonStyle(.glass)
+                }
+            }
         }
         .padding(12)
         .glassContentCard(cornerRadius: 15)
