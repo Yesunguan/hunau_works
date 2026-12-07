@@ -14,16 +14,19 @@ private struct EditorDraft: Identifiable {
 struct ScheduleDrawerView: View {
     @Bindable var store: HomeworkStore
     @Bindable var aiCoordinator: AIPlanCoordinator
+    var autoOpenEduSync: Bool = false
     let onClose: () -> Void
     let onCreateHomeworkForEntry: (ScheduleEntry) -> Void
 
     @Namespace private var drawerNamespace
     @State private var displayWeek: Int = 1
     @State private var didInitializeWeek = false
+    @State private var didAutoOpenEduSync = false
     @State private var editorDraft: EditorDraft? = nil
     @State private var selectedAgendaItemId: UUID? = nil
     @State private var showSettingsPopover = false
     @State private var showAIPopover = false
+    @State private var showEduSyncSheet = false
     @State private var importFeedback: String? = nil
 
     private let smallRowHeight: CGFloat = 46
@@ -95,6 +98,18 @@ struct ScheduleDrawerView: View {
                 if !didInitializeWeek {
                     displayWeek = clampedCurrentWeek
                     didInitializeWeek = true
+                }
+                if autoOpenEduSync && !didAutoOpenEduSync {
+                    didAutoOpenEduSync = true
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 150_000_000)
+                        showEduSyncSheet = true
+                    }
+                }
+            }
+            .sheet(isPresented: $showEduSyncSheet) {
+                EduSyncSheetView(store: store) { feedback in
+                    importFeedback = feedback
                 }
             }
             .sheet(item: $editorDraft) { draft in
@@ -259,6 +274,24 @@ struct ScheduleDrawerView: View {
                     .buttonStyle(.plain)
                     .glassEffectID("inactiveToggle", in: drawerNamespace)
                     .help("切换隐藏或半透明显示非本周课程")
+
+                    Button {
+                        showEduSyncSheet = true
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                                .font(.system(size: 10.5))
+                            Text("教务")
+                                .font(.system(size: 11, weight: .medium))
+                        }
+                        .fixedSize()
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .glassEffect(.regular.tint(Color(hex: "#60A5FA").opacity(0.28)).interactive(), in: .capsule)
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffectID("eduSyncBtn", in: drawerNamespace)
+                    .help("登录湖南农大教务系统自动同步课表")
 
                     Button {
                         importICSFile()
@@ -805,13 +838,20 @@ struct ScheduleDrawerView: View {
                 .foregroundStyle(Color(hex: "#60A5FA"))
             Text("你的液态玻璃课表还是空的")
                 .font(.system(size: 13.5, weight: .bold))
-            Text("点击任意格子快速加课，或直接导入 WakeUp / 教务处导出的 .ics 课表文件")
+            Text("点击任意格子快速加课，直连湖南农大教务系统同步，或导入 .ics 课表文件")
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: 290)
+                .frame(maxWidth: 310)
 
             HStack(spacing: 10) {
+                Button {
+                    showEduSyncSheet = true
+                } label: {
+                    Label("教务同步课表", systemImage: "arrow.triangle.2.circlepath")
+                }
+                .buttonStyle(.glassProminent)
+
                 Button("+ 添加课程") {
                     editorDraft = EditorDraft(
                         existingEntry: nil,
@@ -820,9 +860,9 @@ struct ScheduleDrawerView: View {
                         endPeriod: 2
                     )
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(.glass)
 
-                Button("导入 .ics 课表") {
+                Button("导入 .ics") {
                     importICSFile()
                 }
                 .buttonStyle(.glass)

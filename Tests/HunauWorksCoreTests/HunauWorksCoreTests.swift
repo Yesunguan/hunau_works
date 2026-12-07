@@ -1,5 +1,6 @@
 import Foundation
 import HunauWorksCore
+import Security
 
 struct TestFailure: Error, CustomStringConvertible {
     let message: String
@@ -1687,6 +1688,1109 @@ enum HunauWorksTestRunner {
             try assertEqual(savedBadminton.location, "体育馆")
             store.undoAIPlanApply(receipt)
             try assertTrue(!store.items.contains { $0.id == savedBadminton.id }, "undo should remove AI-added agenda item")
+        }
+
+        // MARK: - HUNAU Edu Sync & Timetable Parser Tests
+
+        run("教务同步配置向后兼容解码、零凭据持久化与学期推荐") {
+            let legacyV2WithoutEduSync = """
+            {
+              "schemaVersion": 2,
+              "courses": [],
+              "items": [],
+              "settings": {
+                "pinMode": "desktopSticker",
+                "glassStyle": "clear",
+                "tintPreset": "none",
+                "appearanceMode": "system",
+                "notificationsEnabled": true,
+                "notificationsMuted": false,
+                "defaultReminderMinutes": [1440, 120],
+                "globalHotKeyEnabled": true,
+                "launchAtLoginEnabled": false,
+                "sortOrder": "dueDate",
+                "cornerRadius": 26
+              },
+              "scheduleEntries": [],
+              "scheduleSettings": {
+                "semesterStartDate": "2026-09-07T00:00:00Z",
+                "totalWeeks": 20,
+                "showWeekend": true,
+                "showInactiveCourses": true,
+                "preClassReminderEnabled": false,
+                "preClassReminderMinutes": 15,
+                "periodSlots": [],
+                "periodDisplayMode": "big",
+                "drawerWidth": 700
+              }
+            }
+            """.data(using: .utf8)!
+
+            let tempDir = try makeTempDir()
+            defer { try? FileManager.default.removeItem(at: tempDir) }
+            let storeURL = tempDir.appendingPathComponent("edu_compat.json")
+            let persistence = PersistenceService(fileURL: storeURL)
+
+            let decoded = try persistence.decode(data: legacyV2WithoutEduSync)
+            try assertEqual(decoded.scheduleSettings.eduSync.portalURLString, "http://jwxt.hunau.edu.cn/jsxsd/")
+            try assertEqual(decoded.scheduleSettings.eduSync.semesterTerm, "")
+            try assertEqual(decoded.scheduleSettings.eduSync.lastSyncedAt, nil)
+
+            // Round-trip persistence must only write non-secret EduSyncConfig fields
+            let now = Date(timeIntervalSince1970: 1_800_000_000)
+            let store = HomeworkStore(persistence: persistence, now: now)
+            store.updateScheduleSettings {
+                $0.eduSync = EduSyncConfig(
+                    portalURLString: "http://jwxt.hunau.edu.cn/jsxsd/",
+                    semesterTerm: "2026-2027-1",
+                    lastSyncedAt: now
+                )
+            }
+            let rawJSON = try String(contentsOf: storeURL, encoding: .utf8)
+            try assertTrue(rawJSON.contains("2026-2027-1"), "eduSync semesterTerm should persist")
+            try assertTrue(!rawJSON.contains("password"), "store.json must NEVER contain password fields")
+            try assertTrue(!rawJSON.contains("studentId"), "store.json must NEVER contain studentId fields")
+
+            let reloaded = HomeworkStore(persistence: persistence, now: now)
+            try assertEqual(reloaded.scheduleSettings.eduSync.semesterTerm, "2026-2027-1")
+            try assertEqual(reloaded.scheduleSettings.eduSync.portalURLString, EduSyncConfig.defaultPortalURLString)
+
+            // Credentials description must redact sensitive data
+            let creds = EduCredentials(studentId: "202340123456", password: "SuperSecretPassword!")
+            let desc = String(describing: creds)
+            try assertTrue(!desc.contains("202340123456"), "credentials description must redact studentId")
+            try assertTrue(!desc.contains("SuperSecretPassword!"), "credentials description must redact password")
+
+            // Semester term suggestions for Fall, January, and Spring dates
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = try unwrap(TimeZone(secondsFromGMT: 8 * 3600))
+            let oct2026 = try unwrap(cal.date(from: DateComponents(year: 2026, month: 10, day: 15)))
+            let fallOptions = EduSyncConfig.suggestedSemesterTerms(reference: oct2026, calendar: cal)
+            try assertEqual(fallOptions.first(where: \.isCurrent)?.id, "2026-2027-1")
+            try assertTrue(fallOptions.contains { $0.id == "2026-2027-2" }, "should suggest upcoming spring term")
+            try assertTrue(fallOptions.contains { $0.id == "2025-2026-2" }, "should suggest prior spring term")
+
+            let jan2027 = try unwrap(cal.date(from: DateComponents(year: 2027, month: 1, day: 10)))
+            let janOptions = EduSyncConfig.suggestedSemesterTerms(reference: jan2027, calendar: cal)
+            try assertEqual(janOptions.first(where: \.isCurrent)?.id, "2026-2027-1")
+
+            let apr2027 = try unwrap(cal.date(from: DateComponents(year: 2027, month: 4, day: 10)))
+            let springOptions = EduSyncConfig.suggestedSemesterTerms(reference: apr2027, calendar: cal)
+            try assertEqual(springOptions.first(where: \.isCurrent)?.id, "2026-2027-2")
+        }
+
+        run("EduCrypto RSA-1024 SPKI 加密往返、AES-CBC NIST KAT 与强智编码 KAT") {
+            // Helper to wrap PKCS#1 RSAPublicKey DER into X.509 SubjectPublicKeyInfo (SPKI) DER
+            func wrapPKCS1ToSPKI(_ pkcs1: Data) -> Data {
+                func derLen(_ n: Int) -> Data {
+                    if n < 0x80 { return Data([UInt8(n)]) }
+                    var len = n
+                    var bytes: [UInt8] = []
+                    while len > 0 { bytes.insert(UInt8(len & 0xFF), at: 0); len >>= 8 }
+                    return Data([UInt8(0x80 | bytes.count)]) + Data(bytes)
+                }
+                // rsaEncryption OID 1.2.840.113549.1.1.1 + NULL
+                let algId = Data([0x30, 0x0D, 0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01, 0x05, 0x00])
+                var bitStringBody = Data([0x00])
+                bitStringBody.append(pkcs1)
+                var bitString = Data([0x03])
+                bitString.append(derLen(bitStringBody.count))
+                bitString.append(bitStringBody)
+                var seqBody = Data()
+                seqBody.append(algId)
+                seqBody.append(bitString)
+                var spki = Data([0x30])
+                spki.append(derLen(seqBody.count))
+                spki.append(seqBody)
+                return spki
+            }
+
+            // Generate ephemeral in-memory RSA-1024 keypair (never stored in Keychain)
+            let keyParams: [CFString: Any] = [
+                kSecAttrKeyType: kSecAttrKeyTypeRSA,
+                kSecAttrKeySizeInBits: 1024,
+                kSecAttrIsPermanent: false
+            ]
+            var keyErr: Unmanaged<CFError>?
+            let privateKey = try unwrap(SecKeyCreateRandomKey(keyParams as CFDictionary, &keyErr), "failed to generate RSA-1024 key")
+            let publicKey = try unwrap(SecKeyCopyPublicKey(privateKey), "failed to derive RSA public key")
+            var exportErr: Unmanaged<CFError>?
+            let pkcs1DER = try unwrap(SecKeyCopyExternalRepresentation(publicKey, &exportErr) as Data?, "failed to export PKCS#1 DER")
+            let spkiDER = wrapPKCS1ToSPKI(pkcs1DER)
+
+            // Format with 64-char newlines matching HUNAU CIMS `othertype` publicKey string
+            let rawB64 = spkiDER.base64EncodedString()
+            var multilineB64 = ""
+            for (idx, ch) in rawB64.enumerated() {
+                multilineB64.append(ch)
+                if (idx + 1) % 64 == 0 { multilineB64.append("\n") }
+            }
+            multilineB64.append("\n")
+
+            let encryptedBase64 = try EduCrypto.encryptCIMSPassword(
+                password: "MyP@ss|2026",
+                token: "tok_998877",
+                publicKeyBase64: multilineB64
+            )
+            let cipherData = try unwrap(Data(base64Encoded: encryptedBase64), "expected valid base64 ciphertext")
+            try assertEqual(cipherData.count, 128, "RSA-1024 block size should be 128 bytes")
+
+            var decErr: Unmanaged<CFError>?
+            let decryptedData = try unwrap(
+                SecKeyCreateDecryptedData(privateKey, .rsaEncryptionPKCS1, cipherData as CFData, &decErr) as Data?,
+                "private key decryption must succeed"
+            )
+            try assertEqual(String(data: decryptedData, encoding: .utf8), "MyP@ss|2026|tok_998877")
+
+            // Direct modulus+exponent DER builder test
+            let reconstructedKey = try EduCrypto.createRSAPublicKey(fromBase64DER: pkcs1DER.base64EncodedString())
+            let cipher2 = try EduCrypto.rsaEncryptPKCS1(plaintext: Data("hello-hunau".utf8), publicKey: reconstructedKey)
+            let dec2 = try unwrap(SecKeyCreateDecryptedData(privateKey, .rsaEncryptionPKCS1, cipher2 as CFData, &decErr) as Data?)
+            try assertEqual(String(data: dec2, encoding: .utf8), "hello-hunau")
+
+            // NIST SP 800-38A AES-128-CBC KAT
+            func hexData(_ hex: String) -> Data {
+                var data = Data()
+                var idx = hex.startIndex
+                while idx < hex.endIndex {
+                    let next = hex.index(idx, offsetBy: 2)
+                    if let byte = UInt8(hex[idx..<next], radix: 16) { data.append(byte) }
+                    idx = next
+                }
+                return data
+            }
+            let aesKey = hexData("2b7e151628aed2a6abf7158809cf4f3c")
+            let aesIV = hexData("000102030405060708090a0b0c0d0e0f")
+            let aesPlain = hexData("6bc1bee22e409f96e93d7e117393172a")
+            let expectedFirstBlock = hexData("7649abac8119b246cee98e9b12e9197d")
+            let aesCipher = try EduCrypto.aesCBCEncrypt(plaintext: aesPlain, key: aesKey, iv: aesIV)
+            try assertEqual(Data(aesCipher.prefix(16)), expectedFirstBlock, "AES-128-CBC NIST first block mismatch")
+            let aesDecrypted = try EduCrypto.aesCBCDecrypt(ciphertext: aesCipher, key: aesKey, iv: aesIV)
+            try assertEqual(aesDecrypted, aesPlain)
+
+            // 强智 fallback encoders KAT
+            try assertEqual(
+                EduCrypto.encodeQiangzhiJsxsdCredentials(account: "20230001", password: "abc"),
+                "MjAyMzAwMDE=%%%YWJj"
+            )
+            try assertEqual(
+                EduCrypto.encodeQiangzhiSessInterleaved(
+                    account: "123",
+                    password: "45",
+                    scode: "ABCDEFGHIJ",
+                    sxh: "21011000"
+                ),
+                "1AB2C3%D%E%45"
+            )
+        }
+
+        run("CIMS 登录页解析、转义斜杠、灵活 Int/String 状态解码与会话失效检测") {
+            let casHTML = #"""
+            <!DOCTYPE html>
+            <html><body>
+            <form id="cims_form" method="post" action="https://sso.hunau.edu.cn/cas/login">
+              <input type="hidden" name="execution" value="e1s1_token_xyz==" />
+              <input value="login" name="_eventId" type="hidden" />
+              <input type="hidden" name="geolocation" value="" />
+              <input type="hidden" name="username" value="aaaaaaa" />
+            </form>
+            <script>
+            CIMS.init({
+              "host": "https:\/\/sso.hunau.edu.cn\/authn",
+              "postaction": "https:\/\/sso.hunau.edu.cn\/cas\/login",
+              "postArgument": "signedCimsResponse",
+              "sig_request": "XD|cimsPayload|12345:APP|appPayload|67890"
+            });
+            </script>
+            </body></html>
+            """#
+
+            let parsed = try EduTimetableParser.parseCIMSLoginPage(html: casHTML)
+            try assertEqual(parsed.execution, "e1s1_token_xyz==")
+            try assertEqual(parsed.eventId, "login")
+            try assertEqual(parsed.geolocation, "")
+            try assertEqual(parsed.formUsername, "aaaaaaa")
+            try assertEqual(parsed.cimsHost, "https://sso.hunau.edu.cn/authn")
+            try assertEqual(parsed.postAction, "https://sso.hunau.edu.cn/cas/login")
+            try assertEqual(parsed.postArgument, "signedCimsResponse")
+            try assertEqual(parsed.cimsSig, "XD|cimsPayload|12345")
+            try assertEqual(parsed.appSig, "APP|appPayload|67890")
+
+            // Single-quoted JS object syntax fallback
+            let jsVariantHTML = """
+            <form id='cims_form'>
+              <input name='execution' value='e2s1' type='hidden'>
+            </form>
+            <script>CIMS.init({ host: 'https:\\/\\/sso.hunau.edu.cn\\/authn\\/', sig_request: 'XD|1:APP|2' });</script>
+            """
+            let parsedVariant = try EduTimetableParser.parseCIMSLoginPage(html: jsVariantHTML)
+            try assertEqual(parsedVariant.cimsHost, "https://sso.hunau.edu.cn/authn")
+            try assertEqual(parsedVariant.cimsSig, "XD|1")
+            try assertEqual(parsedVariant.appSig, "APP|2")
+
+            // Flexible JSON status decoding: String in getqrcode, Int in othertype, empty-string response_body on error
+            let qrData = #"{"status":"1000","policy":"1","authtypes":"8,0,3,5,9","token":"qr_tok"}"#.data(using: .utf8)!
+            let qr = try JSONDecoder().decode(CIMSQRCodeResponse.self, from: qrData)
+            try assertEqual(qr.status.stringValue, "1000")
+            try assertEqual(qr.status.intValue, 1000)
+            try assertEqual(qr.policy, "1")
+
+            let otherData = #"{"status":1000,"msg":"","response_body":{"serialNumber":"s1","encryptor":"INTERNATIONAL","publicKey":"PUBKEY","token":"t1"}}"#.data(using: .utf8)!
+            let other = try JSONDecoder().decode(CIMSOtherTypeResponse.self, from: otherData)
+            try assertEqual(other.status.intValue, 1000)
+            try assertEqual(other.responseBody?.encryptor, "INTERNATIONAL")
+
+            let errCheckData = #"{"status":90091,"msg":"Need Captcha","response_body":""}"#.data(using: .utf8)!
+            let errCheck = try JSONDecoder().decode(CIMSCheckAuthcodeResponse.self, from: errCheckData)
+            try assertEqual(errCheck.status.stringValue, "90091")
+            try assertEqual(errCheck.responseBody, nil)
+
+            // Real HUNAU unauthenticated JS redirect (note 强智 typo `languge`)
+            let redirectHTML = "<script languge='javascript'>window.location.href='https://sso.hunau.edu.cn/cas/login?service=http%3A%2F%2Fjwxt.hunau.edu.cn%2Fjsxsd%2F'</script>"
+            try assertTrue(EduTimetableParser.isSessionExpiredHTML(redirectHTML), "JS redirect to CAS must be flagged as session expired")
+            let extractedRedirect = EduTimetableParser.extractTopLevelJSRedirectURL(from: redirectHTML)
+            try assertEqual(
+                extractedRedirect?.absoluteString,
+                "https://sso.hunau.edu.cn/cas/login?service=http%3A%2F%2Fjwxt.hunau.edu.cn%2Fjsxsd%2F"
+            )
+            try assertTrue(
+                EduTimetableParser.isSessionExpiredHTML("<div>用户没有登录，请先登录</div>"),
+                "expected session expired for unauthenticated message"
+            )
+        }
+
+        run("强智 #kbtable 课表 HTML 解析（忽略 .kbcontent1、不连续周次、单双周、4节连排去重、备注过滤）") {
+            let sampleHTML = """
+            <!DOCTYPE html>
+            <html><body>
+            <div class="Nsb_top">
+              <div id="Top1_divLoginName">李华(202340123456)</div>
+            </div>
+            <select id="xnxq01id" name="xnxq01id">
+              <option value="">---请选择---</option>
+              <option value="2026-2027-1" selected="selected">2026-2027-1</option>
+              <option value="2025-2026-2">2025-2026-2</option>
+            </select>
+            <table class="layout_wrapper"><tr><td>
+            <table id="kbtable">
+              <tr>
+                <th>节次</th><th>星期一</th><th>星期二</th><th>星期三</th><th>星期四</th><th>星期五</th><th>星期六</th><th>星期日</th>
+              </tr>
+              <tr>
+                <th>第一大节<br/>0102</th>
+                <td>
+                  <div class="kbcontent1" style="display:none;">高等数学(重复缩写)<br/><font title="周次(节次)">1-16(周)</font></div>
+                  <div class="kbcontent">
+                    高等数学A(一)<br/>
+                    <font title="老师">张伟</font><br/>
+                    <font title="周次(节次)">1-4,6-16(周)[01-02节]</font><br/>
+                    <font title="教室">十教北101</font><br/>
+                    ---------------------<br/>
+                    线性代数<br/>
+                    <font title="老师">李明</font><br/>
+                    <font title="周次(节次)">5(周)[01-02节]</font><br/>
+                    <font title="上课地点">十教北202</font>
+                  </div>
+                </td>
+                <td>
+                  <div class="kbcontent1" style="display:none;">仅缩写无全量应忽略</div>
+                </td>
+                <td>
+                  <div class="kbcontent">
+                    作物栽培学实验<br/>
+                    <font title="老师">王芳</font><br/>
+                    <font title="周次(节次)">1-15(单周)[01-02-03-04节]</font><br/>
+                    <font title="教室">生科楼B301</font>
+                  </div>
+                </td>
+                <td><div class="kbcontent">&nbsp;</div></td>
+                <td><div class="kbcontent">&nbsp;</div></td>
+                <td><div class="kbcontent">&nbsp;</div></td>
+                <td><div class="kbcontent">&nbsp;</div></td>
+              </tr>
+              <tr>
+                <th>第二大节<br/>0304</th>
+                <td><div class="kbcontent">&nbsp;</div></td>
+                <td>
+                  <div class="kbcontent">
+                    大学英语<br/>
+                    <font title="老师">陈静</font><br/>
+                    <font title="周次(节次)">2-16(双周)[03-04节]</font><br/>
+                    <font title="教室">八教305</font>
+                    <hr/>
+                    高等数学A(一)<br/>
+                    <font title="老师">张伟</font><br/>
+                    <font title="周次(节次)">1-16周</font><br/>
+                    <font title="教室">十教北101</font>
+                  </div>
+                </td>
+                <td>
+                  <div class="kbcontent">
+                    作物栽培学实验<br/>
+                    <font title="老师">王芳</font><br/>
+                    <font title="周次(节次)">1-15(单周)[01-02-03-04节]</font><br/>
+                    <font title="教室">生科楼B301</font>
+                  </div>
+                </td>
+                <td><div class="kbcontent">&nbsp;</div></td>
+                <td><div class="kbcontent">&nbsp;</div></td>
+                <td><div class="kbcontent">&nbsp;</div></td>
+                <td><div class="kbcontent">&nbsp;</div></td>
+              </tr>
+              <tr>
+                <th>第六大节<br/>1112</th>
+                <td><div class="kbcontent">&nbsp;</div></td>
+                <td><div class="kbcontent">&nbsp;</div></td>
+                <td><div class="kbcontent">&nbsp;</div></td>
+                <td><div class="kbcontent">&nbsp;</div></td>
+                <td>
+                  <div class="kbcontent">
+                    学术前沿讲座<br/>
+                    <font title="老师">赵教授</font><br/>
+                    <font title="周次(节次)">8周[11-12节]</font><br/>
+                    <font title="教室">图书馆报告厅</font>
+                  </div>
+                </td>
+                <td><div class="kbcontent">&nbsp;</div></td>
+                <td><div class="kbcontent">&nbsp;</div></td>
+              </tr>
+              <tr>
+                <th>备注</th>
+                <td colspan="7">课程设计 17-18周 另行安排</td>
+              </tr>
+            </table>
+            </td></tr></table>
+            </body></html>
+            """
+
+            let result = try EduTimetableParser.parseQiangzhiTimetableHTML(sampleHTML)
+            try assertEqual(result.studentName, "李华", "student ID suffix must be stripped from studentName")
+            try assertEqual(result.semesterTerm, "2026-2027-1")
+            try assertEqual(result.availableSemesters.count, 2)
+            try assertEqual(result.availableSemesters[0].isCurrent, true)
+
+            // Verify `.kbcontent1` was strictly ignored
+            try assertTrue(!result.entries.contains { $0.courseName.contains("重复缩写") }, ".kbcontent1 must be ignored")
+            try assertTrue(!result.entries.contains { $0.courseName.contains("仅缩写") }, "standalone .kbcontent1 must be ignored")
+            try assertTrue(!result.entries.contains { $0.courseName.contains("课程设计") }, "备注 row must be ignored")
+
+            // Discontinuous week range `1-4,6-16(周)` split into 2 segments with IDENTICAL color across all 高等数学A(一) entries
+            let mathEntries = result.entries.filter { $0.courseName == "高等数学A(一)" }
+            try assertEqual(mathEntries.count, 3, "2 segments on Mon + 1 entry on Tue")
+            let monMath = mathEntries.filter { $0.weekday == .monday }.sorted { $0.startWeek < $1.startWeek }
+            try assertEqual(monMath.count, 2)
+            try assertEqual(monMath[0].startWeek, 1)
+            try assertEqual(monMath[0].endWeek, 4)
+            try assertEqual(monMath[1].startWeek, 6)
+            try assertEqual(monMath[1].endWeek, 16)
+            try assertEqual(Set(mathEntries.map(\.colorHex)).count, 1, "all segments of same course must share deterministic color")
+
+            // Tuesday `<hr/>` split: 大学英语 (even weeks 2-16) + 高等数学A(一) (row fallback 3-4节)
+            let eng = try unwrap(result.entries.first { $0.courseName == "大学英语" })
+            try assertEqual(eng.weekday, .tuesday)
+            try assertEqual(eng.startPeriod, 3)
+            try assertEqual(eng.endPeriod, 4)
+            try assertEqual(eng.weekParity, .even)
+            try assertEqual(eng.startWeek, 2)
+            try assertEqual(eng.endWeek, 16)
+
+            // Single week `5(周)` + `title="上课地点"`
+            let linalg = try unwrap(result.entries.first { $0.courseName == "线性代数" })
+            try assertEqual(linalg.startWeek, 5)
+            try assertEqual(linalg.endWeek, 5)
+            try assertEqual(linalg.weekParity, .all)
+            try assertEqual(linalg.location, "十教北202")
+
+            // 4-period lab `[01-02-03-04节]` appeared in row 1 & row 2 -> deduplicated to 1 entry!
+            let labEntries = result.entries.filter { $0.courseName == "作物栽培学实验" }
+            try assertEqual(labEntries.count, 1, "4-period course repeated across rows must deduplicate")
+            try assertEqual(labEntries[0].startPeriod, 1)
+            try assertEqual(labEntries[0].endPeriod, 4)
+            try assertEqual(labEntries[0].weekParity, .odd)
+
+            // Evening period `11-12`
+            let lecture = try unwrap(result.entries.first { $0.courseName == "学术前沿讲座" })
+            try assertEqual(lecture.startPeriod, 11)
+            try assertEqual(lecture.endPeriod, 12)
+            try assertEqual(lecture.startWeek, 8)
+            try assertEqual(lecture.endWeek, 8)
+
+            // Direct period spec test for `01020304` and shared parity `1-4,6-14(双)`
+            let spec = EduTimetableParser.parseWeekAndPeriodSpec(
+                "1-4,6-14(双)[01020304]",
+                defaultStartPeriod: 1,
+                defaultEndPeriod: 2
+            )
+            try assertEqual(spec.startPeriod, 1)
+            try assertEqual(spec.endPeriod, 4)
+            try assertEqual(spec.segments.count, 2)
+            try assertEqual(spec.segments[0].parity, .even)
+            try assertEqual(spec.segments[1].parity, .even)
+
+            // Malformed HTML without `#kbtable` throws `.parseError`
+            do {
+                _ = try EduTimetableParser.parseQiangzhiTimetableHTML("<html><body>nothing here</body></html>")
+                throw TestFailure(message: "expected .parseError for HTML without #kbtable")
+            } catch let err as EduSyncError {
+                if case .parseError = err {
+                    // expected
+                } else {
+                    throw TestFailure(message: "expected .parseError, got \(err)")
+                }
+            }
+        }
+
+        await runAsync("EduSystemClient 完整 5 步 CIMS/CAS 登录、错误密码、CAPTCHA 重试、网络异常、空课表与切换学期") {
+            actor MockEduHTTPSession: EduHTTPSession {
+                var recordedRequests: [URLRequest] = []
+                var resetCount = 0
+                private var handler: @Sendable (URLRequest, Bool, Int) async throws -> EduHTTPResponse
+                private var callIndex = 0
+
+                init(handler: @escaping @Sendable (URLRequest, Bool, Int) async throws -> EduHTTPResponse) {
+                    self.handler = handler
+                }
+
+                func send(_ request: URLRequest, followRedirects: Bool) async throws -> EduHTTPResponse {
+                    let idx = callIndex
+                    callIndex += 1
+                    recordedRequests.append(request)
+                    return try await handler(request, followRedirects, idx)
+                }
+
+                func cookies(for url: URL) async -> [HTTPCookie] { [] }
+
+                func resetCookies() async {
+                    resetCount += 1
+                }
+            }
+
+            // Generate ephemeral RSA-1024 pair so mock verifies REAL RSA encryption of "password|token"
+            let keyParams: [CFString: Any] = [
+                kSecAttrKeyType: kSecAttrKeyTypeRSA,
+                kSecAttrKeySizeInBits: 1024,
+                kSecAttrIsPermanent: false
+            ]
+            let privKey = try unwrap(SecKeyCreateRandomKey(keyParams as CFDictionary, nil))
+            let pubKey = try unwrap(SecKeyCopyPublicKey(privKey))
+            let pkcs1DER = try unwrap(SecKeyCopyExternalRepresentation(pubKey, nil) as Data?)
+            let pubKeyB64 = pkcs1DER.base64EncodedString()
+
+            struct SendableSecKey: @unchecked Sendable {
+                let key: SecKey
+            }
+            let privKeyBox = SendableSecKey(key: privKey)
+
+            @Sendable func parseFormBody(_ request: URLRequest) -> [String: String] {
+                guard let body = request.httpBody, let str = String(data: body, encoding: .utf8) else { return [:] }
+                var map: [String: String] = [:]
+                for pair in str.split(separator: "&") {
+                    let kv = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                    let k = String(kv[0]).removingPercentEncoding ?? String(kv[0])
+                    let v = kv.count > 1 ? (String(kv[1]).removingPercentEncoding ?? String(kv[1])) : ""
+                    map[k] = v
+                }
+                return map
+            }
+
+            let casLoginHTML = #"""
+            <form id="cims_form" method="post">
+              <input type="hidden" name="execution" value="exec_001" />
+              <input type="hidden" name="_eventId" value="login" />
+              <input type="hidden" name="geolocation" value="" />
+              <input type="hidden" name="username" value="aaaaaaa" />
+            </form>
+            <script>
+            CIMS.init({
+              "host": "https:\/\/sso.hunau.edu.cn\/authn",
+              "postaction": "https:\/\/sso.hunau.edu.cn\/cas\/login",
+              "postArgument": "signedCimsResponse",
+              "sig_request": "XD|cims1|aaa:APP|app1|bbb"
+            });
+            </script>
+            """#
+
+            @Sendable func timetableHTML(semester: String, courseName: String) -> String {
+                """
+                <html><body>
+                <div id="Top1_divLoginName">王小明(202340001)</div>
+                <select id="xnxq01id">
+                  <option value="2026-2027-1" \(semester == "2026-2027-1" ? "selected=\"selected\"" : "")>2026-2027-1</option>
+                  <option value="2025-2026-2" \(semester == "2025-2026-2" ? "selected=\"selected\"" : "")>2025-2026-2</option>
+                </select>
+                <table id="kbtable">
+                  <tr><th>节次</th><th>星期一</th><th>星期二</th><th>星期三</th><th>星期四</th><th>星期五</th><th>星期六</th><th>星期日</th></tr>
+                  <tr>
+                    <th>1-2节</th>
+                    <td><div class="kbcontent">\(courseName)<br/><font title="老师">刘老师</font><br/><font title="周次(节次)">1-16(周)[01-02节]</font><br/><font title="教室">九教201</font></div></td>
+                    <td></td><td></td><td></td><td></td><td></td><td></td>
+                  </tr>
+                </table>
+                </body></html>
+                """
+            }
+
+            let redirectToCAS = "<script languge='javascript'>window.location.href='https://sso.hunau.edu.cn/cas/login?service=http%3A%2F%2Fjwxt.hunau.edu.cn%2Fjsxsd%2F'</script>"
+            let config = EduSyncConfig(portalURLString: "http://jwxt.hunau.edu.cn/jsxsd/", semesterTerm: "")
+            let creds = EduCredentials(studentId: "202340001", password: "HunauPassword!99")
+
+            // 1. Happy path + RSA verification + single-encoded urlCode + semester switch without re-login
+            let happyMock = MockEduHTTPSession { req, _, _ in
+                let urlStr = req.url?.absoluteString ?? ""
+                if urlStr == "http://jwxt.hunau.edu.cn/jsxsd/" {
+                    return EduHTTPResponse(url: req.url!, statusCode: 200, data: Data(redirectToCAS.utf8))
+                }
+                if urlStr.hasPrefix("https://sso.hunau.edu.cn/cas/login") && req.httpMethod == "GET" {
+                    return EduHTTPResponse(url: req.url!, statusCode: 200, data: Data(casLoginHTML.utf8))
+                }
+                if urlStr.contains("/api/verify/getqrcode") {
+                    // Assert single-encoded urlCode (must NOT be double-encoded `%253A`)
+                    try assertTrue(urlStr.contains("urlCode=http%3A%2F%2Fjwxt.hunau.edu.cn%2Fjsxsd%2F"), "urlCode must be single-encoded")
+                    try assertTrue(!urlStr.contains("%253A"), "urlCode must NEVER be double-encoded")
+                    let json = #"{"status":"1000","policy":"1","authtypes":"8,0,3,5,9","token":"qr1"}"#
+                    return EduHTTPResponse(url: req.url!, statusCode: 200, data: Data(json.utf8))
+                }
+                if urlStr.contains("/api/verify/othertype") {
+                    let fields = parseFormBody(req)
+                    try assertEqual(fields["username"], "202340001")
+                    try assertEqual(fields["type"], "8")
+                    try assertEqual(fields["appUrl"], "http://jwxt.hunau.edu.cn/jsxsd/")
+                    let json = """
+                    {"status":1000,"msg":"","response_body":{"serialNumber":"sn1","encryptor":"INTERNATIONAL","publicKey":"\(pubKeyB64)","token":"tok_live_42"}}
+                    """
+                    return EduHTTPResponse(url: req.url!, statusCode: 200, data: Data(json.utf8))
+                }
+                if urlStr.contains("/api/verify/checkAuthcode") {
+                    let fields = parseFormBody(req)
+                    let authcodeB64 = try unwrap(fields["authcode"])
+                    let cipher = try unwrap(Data(base64Encoded: authcodeB64))
+                    let decrypted = try unwrap(SecKeyCreateDecryptedData(privKeyBox.key, .rsaEncryptionPKCS1, cipher as CFData, nil) as Data?)
+                    try assertEqual(String(data: decrypted, encoding: .utf8), "HunauPassword!99|tok_live_42")
+                    let json = #"{"status":1000,"msg":"","response_body":{"usersign":"AUTH|u1|sig99"}}"#
+                    return EduHTTPResponse(url: req.url!, statusCode: 200, data: Data(json.utf8))
+                }
+                if urlStr.hasPrefix("https://sso.hunau.edu.cn/cas/login") && req.httpMethod == "POST" {
+                    let fields = parseFormBody(req)
+                    try assertEqual(fields["execution"], "exec_001")
+                    try assertEqual(fields["_eventId"], "login")
+                    try assertEqual(fields["signedCimsResponse"], "AUTH|u1|sig99:APP|app1|bbb")
+                    return EduHTTPResponse(
+                        url: URL(string: "http://jwxt.hunau.edu.cn/jsxsd/framework/xsMain.jsp")!,
+                        statusCode: 200,
+                        data: Data("<html><body>main</body></html>".utf8)
+                    )
+                }
+                if urlStr.contains("/xskb/xskb_list.do") {
+                    if req.httpMethod == "POST" {
+                        let fields = parseFormBody(req)
+                        try assertEqual(fields["xnxq01id"], "2025-2026-2")
+                        return EduHTTPResponse(
+                            url: req.url!,
+                            statusCode: 200,
+                            data: Data(timetableHTML(semester: "2025-2026-2", courseName: "植物生理学").utf8)
+                        )
+                    }
+                    return EduHTTPResponse(
+                        url: req.url!,
+                        statusCode: 200,
+                        data: Data(timetableHTML(semester: "2026-2027-1", courseName: "土壤学").utf8)
+                    )
+                }
+                throw TestFailure(message: "Unexpected URL in happyMock: \(urlStr)")
+            }
+
+            let happyClient = EduSystemClient(session: happyMock)
+            let result1 = try await happyClient.syncTimetable(config: config, credentials: creds)
+            try assertEqual(result1.studentName, "王小明")
+            try assertEqual(result1.semesterTerm, "2026-2027-1")
+            try assertEqual(result1.entries.count, 1)
+            try assertEqual(result1.entries[0].courseName, "土壤学")
+
+            // Switch semester on SAME session without re-logging in
+            let reqCountBeforeSwitch = await happyMock.recordedRequests.count
+            let result2 = try await happyClient.fetchSemesterTimetable(config: config, semesterTerm: "2025-2026-2")
+            try assertEqual(result2.semesterTerm, "2025-2026-2")
+            try assertEqual(result2.entries[0].courseName, "植物生理学")
+            let reqCountAfterSwitch = await happyMock.recordedRequests.count
+            try assertEqual(reqCountAfterSwitch - reqCountBeforeSwitch, 1, "semester switch should make exactly 1 POST without re-login")
+
+            // 2. Wrong password (9052) -> .invalidCredentials
+            let wrongPwdMock = MockEduHTTPSession { req, _, _ in
+                let urlStr = req.url?.absoluteString ?? ""
+                if urlStr == "http://jwxt.hunau.edu.cn/jsxsd/" {
+                    return EduHTTPResponse(url: req.url!, statusCode: 200, data: Data(redirectToCAS.utf8))
+                }
+                if urlStr.hasPrefix("https://sso.hunau.edu.cn/cas/login") {
+                    return EduHTTPResponse(url: req.url!, statusCode: 200, data: Data(casLoginHTML.utf8))
+                }
+                if urlStr.contains("/api/verify/getqrcode") {
+                    return EduHTTPResponse(url: req.url!, statusCode: 200, data: Data(#"{"status":"1000","policy":"1","authtypes":"8"}"#.utf8))
+                }
+                if urlStr.contains("/api/verify/othertype") {
+                    return EduHTTPResponse(url: req.url!, statusCode: 200, data: Data("""
+                    {"status":1000,"response_body":{"encryptor":"INTERNATIONAL","publicKey":"\(pubKeyB64)","token":"tok_wrong"}}
+                    """.utf8))
+                }
+                if urlStr.contains("/api/verify/checkAuthcode") {
+                    return EduHTTPResponse(url: req.url!, statusCode: 200, data: Data(#"{"status":9052,"msg":"Bad Password","response_body":""}"#.utf8))
+                }
+                throw TestFailure(message: "Unexpected URL in wrongPwdMock: \(urlStr)")
+            }
+            let wrongPwdClient = EduSystemClient(session: wrongPwdMock)
+            do {
+                _ = try await wrongPwdClient.syncTimetable(config: config, credentials: creds)
+                throw TestFailure(message: "expected .invalidCredentials")
+            } catch let err as EduSyncError {
+                if case .invalidCredentials = err {
+                    // expected
+                } else {
+                    throw TestFailure(message: "expected .invalidCredentials, got \(err)")
+                }
+            }
+
+            // 3. Dynamic CAPTCHA (90091) -> refreshCaptcha -> retry with code succeeds on SAME session
+            let fakePNG1 = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01])
+            let fakePNG2 = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x02])
+            actor CaptchaTracker {
+                var lastIssuedUUID = ""
+                var getcodeCalls = 0
+                func recordUUID(_ u: String) -> Int {
+                    lastIssuedUUID = u
+                    getcodeCalls += 1
+                    return getcodeCalls
+                }
+            }
+            let tracker = CaptchaTracker()
+
+            let captchaMock = MockEduHTTPSession { req, _, _ in
+                let urlStr = req.url?.absoluteString ?? ""
+                if urlStr == "http://jwxt.hunau.edu.cn/jsxsd/" {
+                    return EduHTTPResponse(url: req.url!, statusCode: 200, data: Data(redirectToCAS.utf8))
+                }
+                if urlStr.hasPrefix("https://sso.hunau.edu.cn/cas/login") && req.httpMethod == "GET" {
+                    return EduHTTPResponse(url: req.url!, statusCode: 200, data: Data(casLoginHTML.utf8))
+                }
+                if urlStr.contains("/api/verify/getqrcode") {
+                    return EduHTTPResponse(url: req.url!, statusCode: 200, data: Data(#"{"status":"1000","policy":"1","authtypes":"8"}"#.utf8))
+                }
+                if urlStr.contains("/api/verify/othertype") {
+                    return EduHTTPResponse(url: req.url!, statusCode: 200, data: Data("""
+                    {"status":1000,"response_body":{"encryptor":"INTERNATIONAL","publicKey":"\(pubKeyB64)","token":"tok_cap"}}
+                    """.utf8))
+                }
+                if urlStr.contains("/api/verify/getcode") {
+                    let comps = URLComponents(url: req.url!, resolvingAgainstBaseURL: false)
+                    let uuid = comps?.queryItems?.first(where: { $0.name == "uuid" })?.value ?? ""
+                    try assertEqual(uuid.count, 32, "CIMS captcha uuid must be 32 lowercase hex chars")
+                    let count = await tracker.recordUUID(uuid)
+                    return EduHTTPResponse(url: req.url!, statusCode: 200, data: count == 1 ? fakePNG1 : fakePNG2)
+                }
+                if urlStr.contains("/api/verify/checkAuthcode") {
+                    let fields = parseFormBody(req)
+                    let code = fields["verificationcode"] ?? ""
+                    let uuid = fields["uuid"] ?? ""
+                    if code.isEmpty {
+                        return EduHTTPResponse(url: req.url!, statusCode: 200, data: Data(#"{"status":90091,"msg":"Need Captcha","response_body":""}"#.utf8))
+                    }
+                    let expectedUUID = await tracker.lastIssuedUUID
+                    try assertEqual(uuid, expectedUUID, "retry must submit latest refreshed captcha UUID")
+                    try assertEqual(code, "7K9P")
+                    return EduHTTPResponse(url: req.url!, statusCode: 200, data: Data(#"{"status":1000,"response_body":{"usersign":"AUTH|cap|ok"}}"#.utf8))
+                }
+                if urlStr.hasPrefix("https://sso.hunau.edu.cn/cas/login") && req.httpMethod == "POST" {
+                    return EduHTTPResponse(
+                        url: URL(string: "http://jwxt.hunau.edu.cn/jsxsd/framework/xsMain.jsp")!,
+                        statusCode: 200,
+                        data: Data("<html>ok</html>".utf8)
+                    )
+                }
+                if urlStr.contains("/xskb/xskb_list.do") {
+                    return EduHTTPResponse(
+                        url: req.url!,
+                        statusCode: 200,
+                        data: Data(timetableHTML(semester: "2026-2027-1", courseName: "分子生物学").utf8)
+                    )
+                }
+                throw TestFailure(message: "Unexpected URL in captchaMock: \(urlStr)")
+            }
+
+            let captchaClient = EduSystemClient(session: captchaMock)
+            do {
+                _ = try await captchaClient.syncTimetable(config: config, credentials: creds)
+                throw TestFailure(message: "expected .captchaRequired on first attempt")
+            } catch let EduSyncError.captchaRequired(challenge) {
+                try assertEqual(challenge.imageData, fakePNG1)
+            }
+
+            // Refresh captcha updates image & uuid without wiping session cookies
+            let refreshed = try await captchaClient.refreshCaptcha(config: config)
+            try assertEqual(refreshed.imageData, fakePNG2)
+
+            let resetsBeforeRetry = await captchaMock.resetCount
+            let afterCaptcha = try await captchaClient.syncTimetable(
+                config: config,
+                credentials: creds,
+                captchaCode: "7K9P"
+            )
+            let resetsAfterRetry = await captchaMock.resetCount
+            try assertEqual(resetsAfterRetry, resetsBeforeRetry, "CAPTCHA retry must retain the same ephemeral session")
+            try assertEqual(afterCaptcha.entries[0].courseName, "分子生物学")
+
+            // 3b. Stale CAPTCHA code passed on a fresh session (after resetSession / no pendingAuth)
+            //     must NOT be forwarded with an empty uuid.
+            let staleCaptchaMock = MockEduHTTPSession { req, _, _ in
+                let urlStr = req.url?.absoluteString ?? ""
+                if urlStr == "http://jwxt.hunau.edu.cn/jsxsd/" {
+                    return EduHTTPResponse(url: req.url!, statusCode: 200, data: Data(redirectToCAS.utf8))
+                }
+                if urlStr.hasPrefix("https://sso.hunau.edu.cn/cas/login") && req.httpMethod == "GET" {
+                    return EduHTTPResponse(url: req.url!, statusCode: 200, data: Data(casLoginHTML.utf8))
+                }
+                if urlStr.contains("/api/verify/getqrcode") {
+                    return EduHTTPResponse(url: req.url!, statusCode: 200, data: Data(#"{"status":"1000","policy":"1","authtypes":"8"}"#.utf8))
+                }
+                if urlStr.contains("/api/verify/othertype") {
+                    return EduHTTPResponse(url: req.url!, statusCode: 200, data: Data("""
+                    {"status":1000,"response_body":{"encryptor":"INTERNATIONAL","publicKey":"\(pubKeyB64)","token":"tok_stale"}}
+                    """.utf8))
+                }
+                if urlStr.contains("/api/verify/checkAuthcode") {
+                    let fields = parseFormBody(req)
+                    try assertEqual(fields["verificationcode"], "", "fresh session must discard stale captchaCode")
+                    try assertEqual(fields["uuid"], "", "fresh session must send empty uuid")
+                    return EduHTTPResponse(url: req.url!, statusCode: 200, data: Data(#"{"status":1000,"response_body":{"usersign":"AUTH|fresh|ok"}}"#.utf8))
+                }
+                if urlStr.hasPrefix("https://sso.hunau.edu.cn/cas/login") && req.httpMethod == "POST" {
+                    return EduHTTPResponse(
+                        url: URL(string: "http://jwxt.hunau.edu.cn/jsxsd/framework/xsMain.jsp")!,
+                        statusCode: 200,
+                        data: Data("<html>ok</html>".utf8)
+                    )
+                }
+                if urlStr.contains("/xskb/xskb_list.do") {
+                    return EduHTTPResponse(
+                        url: req.url!,
+                        statusCode: 200,
+                        data: Data(timetableHTML(semester: "2026-2027-1", courseName: "生态学").utf8)
+                    )
+                }
+                throw TestFailure(message: "Unexpected URL in staleCaptchaMock: \(urlStr)")
+            }
+            let staleCaptchaClient = EduSystemClient(session: staleCaptchaMock)
+            let staleResult = try await staleCaptchaClient.syncTimetable(
+                config: config,
+                credentials: creds,
+                captchaCode: "STALE999"
+            )
+            try assertEqual(staleResult.entries[0].courseName, "生态学")
+
+            // 4. Timeout / unreachable -> .campusNetworkRequired
+            let timeoutMock = MockEduHTTPSession { _, _, _ in
+                throw URLError(.timedOut)
+            }
+            let timeoutClient = EduSystemClient(session: timeoutMock)
+            do {
+                _ = try await timeoutClient.syncTimetable(config: config, credentials: creds)
+                throw TestFailure(message: "expected .campusNetworkRequired on timeout")
+            } catch let err as EduSyncError {
+                if case .campusNetworkRequired = err {
+                    // expected
+                } else {
+                    throw TestFailure(message: "expected .campusNetworkRequired, got \(err)")
+                }
+            }
+
+            // 5. Session expired on semester switch -> .sessionExpired
+            let expiredMock = MockEduHTTPSession { req, _, _ in
+                EduHTTPResponse(url: req.url!, statusCode: 200, data: Data(redirectToCAS.utf8))
+            }
+            let expiredClient = EduSystemClient(session: expiredMock)
+            do {
+                _ = try await expiredClient.fetchSemesterTimetable(config: config, semesterTerm: "2026-2027-1")
+                throw TestFailure(message: "expected .sessionExpired")
+            } catch EduSyncError.sessionExpired {
+                // expected
+            }
+
+            // 6. Empty timetable HTML -> .emptyTimetable
+            let emptyTableHTML = """
+            <html><body>
+            <select id="xnxq01id"><option value="2026-2027-2" selected="selected">2026-2027-2</option></select>
+            <table id="kbtable">
+              <tr><th>节次</th><th>星期一</th><th>星期二</th><th>星期三</th><th>星期四</th><th>星期五</th><th>星期六</th><th>星期日</th></tr>
+              <tr><th>1-2节</th><td><div class="kbcontent">&nbsp;</div></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+            </table>
+            </body></html>
+            """
+            let emptyMock = MockEduHTTPSession { req, _, _ in
+                EduHTTPResponse(url: req.url!, statusCode: 200, data: Data(emptyTableHTML.utf8))
+            }
+            let emptyClient = EduSystemClient(session: emptyMock)
+            do {
+                _ = try await emptyClient.fetchSemesterTimetable(config: config, semesterTerm: "2026-2027-2")
+                throw TestFailure(message: "expected .emptyTimetable")
+            } catch let EduSyncError.emptyTimetable(semester) {
+                try assertEqual(semester, "2026-2027-2")
+            }
+
+            // 7. Wrong CAPTCHA (9011 "Verification Code Error") -> refreshes image & throws .captchaRequired;
+            //    MFA (policy == "2") & SM2 (encryptor == "NATIONAL") -> .unsupportedAuthChallenge;
+            //    Empty credentials / invalid URL validation.
+            let wrongCaptchaMock = MockEduHTTPSession { req, _, _ in
+                let urlStr = req.url?.absoluteString ?? ""
+                if urlStr == "http://jwxt.hunau.edu.cn/jsxsd/" {
+                    return EduHTTPResponse(url: req.url!, statusCode: 200, data: Data(redirectToCAS.utf8))
+                }
+                if urlStr.hasPrefix("https://sso.hunau.edu.cn/cas/login") {
+                    return EduHTTPResponse(url: req.url!, statusCode: 200, data: Data(casLoginHTML.utf8))
+                }
+                if urlStr.contains("/api/verify/getqrcode") {
+                    return EduHTTPResponse(url: req.url!, statusCode: 200, data: Data(#"{"status":"1000","policy":"1","authtypes":"8"}"#.utf8))
+                }
+                if urlStr.contains("/api/verify/othertype") {
+                    return EduHTTPResponse(url: req.url!, statusCode: 200, data: Data("""
+                    {"status":1000,"response_body":{"encryptor":"INTERNATIONAL","publicKey":"\(pubKeyB64)","token":"tok_wc"}}
+                    """.utf8))
+                }
+                if urlStr.contains("/api/verify/getcode") {
+                    return EduHTTPResponse(url: req.url!, statusCode: 200, data: fakePNG2)
+                }
+                if urlStr.contains("/api/verify/checkAuthcode") {
+                    return EduHTTPResponse(url: req.url!, statusCode: 200, data: Data(#"{"status":9011,"msg":"Verification Code Error","response_body":""}"#.utf8))
+                }
+                throw TestFailure(message: "Unexpected URL in wrongCaptchaMock: \(urlStr)")
+            }
+            let wrongCaptchaClient = EduSystemClient(session: wrongCaptchaMock)
+            do {
+                _ = try await wrongCaptchaClient.syncTimetable(config: config, credentials: creds)
+                throw TestFailure(message: "expected .captchaRequired on Verification Code Error")
+            } catch let EduSyncError.captchaRequired(challenge) {
+                try assertEqual(challenge.imageData, fakePNG2)
+                try assertTrue(challenge.prompt.contains("验证码错误"), "prompt should explain wrong captcha")
+            }
+
+            let mfaMock = MockEduHTTPSession { req, _, _ in
+                let urlStr = req.url?.absoluteString ?? ""
+                if urlStr == "http://jwxt.hunau.edu.cn/jsxsd/" {
+                    return EduHTTPResponse(url: req.url!, statusCode: 200, data: Data(redirectToCAS.utf8))
+                }
+                if urlStr.hasPrefix("https://sso.hunau.edu.cn/cas/login") {
+                    return EduHTTPResponse(url: req.url!, statusCode: 200, data: Data(casLoginHTML.utf8))
+                }
+                if urlStr.contains("/api/verify/getqrcode") {
+                    return EduHTTPResponse(url: req.url!, statusCode: 200, data: Data(#"{"status":"1000","policy":"2","authtypes":"8"}"#.utf8))
+                }
+                throw TestFailure(message: "Unexpected URL in mfaMock: \(urlStr)")
+            }
+            let mfaClient = EduSystemClient(session: mfaMock)
+            do {
+                _ = try await mfaClient.syncTimetable(config: config, credentials: creds)
+                throw TestFailure(message: "expected .unsupportedAuthChallenge for MFA policy=2")
+            } catch let err as EduSyncError {
+                if case .unsupportedAuthChallenge = err {
+                    // expected
+                } else {
+                    throw TestFailure(message: "expected .unsupportedAuthChallenge, got \(err)")
+                }
+            }
+
+            let sm2Mock = MockEduHTTPSession { req, _, _ in
+                let urlStr = req.url?.absoluteString ?? ""
+                if urlStr == "http://jwxt.hunau.edu.cn/jsxsd/" {
+                    return EduHTTPResponse(url: req.url!, statusCode: 200, data: Data(redirectToCAS.utf8))
+                }
+                if urlStr.hasPrefix("https://sso.hunau.edu.cn/cas/login") {
+                    return EduHTTPResponse(url: req.url!, statusCode: 200, data: Data(casLoginHTML.utf8))
+                }
+                if urlStr.contains("/api/verify/getqrcode") {
+                    return EduHTTPResponse(url: req.url!, statusCode: 200, data: Data(#"{"status":"1000","policy":"1","authtypes":"8"}"#.utf8))
+                }
+                if urlStr.contains("/api/verify/othertype") {
+                    return EduHTTPResponse(url: req.url!, statusCode: 200, data: Data(#"{"status":1000,"response_body":{"encryptor":"NATIONAL","publicKey":"SM2KEY","token":"t"}}"#.utf8))
+                }
+                throw TestFailure(message: "Unexpected URL in sm2Mock: \(urlStr)")
+            }
+            let sm2Client = EduSystemClient(session: sm2Mock)
+            do {
+                _ = try await sm2Client.syncTimetable(config: config, credentials: creds)
+                throw TestFailure(message: "expected .unsupportedAuthChallenge for SM2 NATIONAL encryptor")
+            } catch let err as EduSyncError {
+                if case .unsupportedAuthChallenge = err {
+                    // expected
+                } else {
+                    throw TestFailure(message: "expected .unsupportedAuthChallenge, got \(err)")
+                }
+            }
+
+            do {
+                _ = try await sm2Client.syncTimetable(
+                    config: EduSyncConfig(portalURLString: "ftp://invalid.host"),
+                    credentials: creds
+                )
+                throw TestFailure(message: "expected .invalidURL")
+            } catch let err as EduSyncError {
+                if case .invalidURL = err {
+                    // expected
+                } else {
+                    throw TestFailure(message: "expected .invalidURL, got \(err)")
+                }
+            }
+
+            do {
+                _ = try await sm2Client.syncTimetable(
+                    config: config,
+                    credentials: EduCredentials(studentId: " ", password: "")
+                )
+                throw TestFailure(message: "expected .emptyCredentials")
+            } catch EduSyncError.emptyCredentials {
+                // expected
+            }
+
+            // 8. EphemeralEduHTTPSession isolated storage does not leak into HTTPCookieStorage.shared
+            let ephemeralSession = EphemeralEduHTTPSession()
+            let sharedCountBefore = HTTPCookieStorage.shared.cookies?.count ?? 0
+            await ephemeralSession.resetCookies()
+            try assertEqual(HTTPCookieStorage.shared.cookies?.count ?? 0, sharedCountBefore)
+        }
+
+        run("ScheduleCalculator.conflictsForScheduleEntries 批量冲突检测") {
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = try unwrap(TimeZone(secondsFromGMT: 8 * 3600))
+            // Week 1 Monday: 2026-09-07 (Week 1 = odd, Week 2 = even)
+            let week1Monday = try unwrap(cal.date(from: DateComponents(year: 2026, month: 9, day: 7, hour: 0, minute: 0)))
+            let settings = ScheduleSettings(semesterStartDate: week1Monday, totalWeeks: 20)
+
+            // Active timed events on Week 1 Mon 08:30-09:30 and Week 1 Wed 14:45-16:00
+            let monEvent = HomeworkItem(
+                title: "班级早会",
+                startDate: try unwrap(cal.date(from: DateComponents(year: 2026, month: 9, day: 7, hour: 8, minute: 30))),
+                dueDate: try unwrap(cal.date(from: DateComponents(year: 2026, month: 9, day: 7, hour: 9, minute: 30)))
+            )
+            let wedEvent = HomeworkItem(
+                title: "实验答辩",
+                startDate: try unwrap(cal.date(from: DateComponents(year: 2026, month: 9, day: 9, hour: 14, minute: 45))),
+                dueDate: try unwrap(cal.date(from: DateComponents(year: 2026, month: 9, day: 9, hour: 16, minute: 0)))
+            )
+            let completedEvent = HomeworkItem(
+                title: "已完成会议",
+                startDate: try unwrap(cal.date(from: DateComponents(year: 2026, month: 9, day: 7, hour: 8, minute: 15))),
+                dueDate: try unwrap(cal.date(from: DateComponents(year: 2026, month: 9, day: 7, hour: 9, minute: 0))),
+                isCompleted: true
+            )
+            let midnightDeadline = HomeworkItem(
+                title: "普通截止作业",
+                dueDate: try unwrap(cal.date(from: DateComponents(year: 2026, month: 9, day: 7, hour: 23, minute: 59)))
+            )
+
+            let monClass = ScheduleEntry(
+                courseName: "高等数学",
+                location: "十教101",
+                weekday: .monday,
+                startPeriod: 1,
+                endPeriod: 2,
+                startWeek: 1,
+                endWeek: 16,
+                weekParity: .all
+            )
+            let wedOddClass = ScheduleEntry(
+                courseName: "作物栽培学",
+                location: "生科楼201",
+                weekday: .wednesday,
+                startPeriod: 5,
+                endPeriod: 6,
+                startWeek: 1,
+                endWeek: 16,
+                weekParity: .odd
+            )
+            let wedEvenClass = ScheduleEntry(
+                courseName: "双周讨论课",
+                weekday: .wednesday,
+                startPeriod: 5,
+                endPeriod: 6,
+                startWeek: 1,
+                endWeek: 16,
+                weekParity: .even
+            )
+            let nonOverlappingClass = ScheduleEntry(
+                courseName: "大学体育",
+                weekday: .monday,
+                startPeriod: 7,
+                endPeriod: 8,
+                startWeek: 1,
+                endWeek: 16
+            )
+
+            let conflicts = ScheduleCalculator.conflictsForScheduleEntries(
+                [wedOddClass, wedEvenClass, nonOverlappingClass, monClass],
+                items: [wedEvent, completedEvent, midnightDeadline, monEvent],
+                settings: settings,
+                calendar: cal
+            )
+
+            try assertEqual(conflicts.count, 2, "only Mon 高等数学 and Wed odd 作物栽培学 should conflict")
+            // Must be sorted chronologically (Mon before Wed)
+            try assertEqual(conflicts[0].entry.courseName, "高等数学")
+            try assertEqual(conflicts[0].homework.title, "班级早会")
+            try assertEqual(conflicts[1].entry.courseName, "作物栽培学")
+            try assertEqual(conflicts[1].homework.title, "实验答辩")
+        }
+
+        run("湖南农大实际 #timetable 表格、时钟行头（第一大节 08:00-09:40）与双 kbcontent 兼容解析") {
+            let hunauTimetableHTML = """
+            <html><body>
+            <select name="xnxq01id" id="xnxq01id"　style="width:180px;">
+              <option value="2026-2027-2">2026-2027-2</option>
+              <option value="2026-2027-1" selected="selected">2026-2027-1</option>
+            </select>
+            <table border="1" width="100%" id="timetable">
+              <tr>
+                <th>&nbsp;</th>
+                <th>星期一</th><th>星期二</th><th>星期三</th><th>星期四</th><th>星期五</th><th>星期六</th><th>星期日</th>
+              </tr>
+              <tr>
+                <th>第一大节&nbsp;<br/>08:00-09:40</th>
+                <td>
+                  <div id="A-1-1" class="kbcontent1">示例导论<br/><font title='周次(节次)'>4-6(周)</font><br/></div>
+                  <div id="A-1-2" style="display: none;" class="kbcontent">示例导论<br/><font title='教师'>张老师</font><br/><font title='周次(节次)'>4-6,9-12(周)</font><br/><font title='教学楼' style='display:none;'>【八教】</font><font title='教室'>八教北203</font><br/></div>
+                  <div id="A-1-4" style="display:none;" class="kbcontent"></div>
+                </td>
+                <td></td><td></td><td></td><td></td><td></td><td></td>
+              </tr>
+              <tr>
+                <th>第二大节&nbsp;<br/>10:05-11:45</th>
+                <td>
+                  <div id="B-1-1" class="kbcontent1">高等数学<br/></div>
+                  <div id="B-1-2" style="display: none;" class="kbcontent">高等数学<br/><font title='教师'>李老师</font><br/><font title='周次(节次)'>9-16(周)[03-04节]</font><br/><font title='教室'>九教北101</font><br/></div>
+                  <div id="B-1-4" style="display:none;" class="kbcontent"></div>
+                </td>
+                <td></td><td></td><td></td><td></td><td></td><td></td>
+              </tr>
+            </table>
+            <table id="dataTables"><tr><td>ignored</td></tr></table>
+            </body></html>
+            """
+
+            let result = try EduTimetableParser.parseQiangzhiTimetableHTML(hunauTimetableHTML)
+            try assertEqual(result.semesterTerm, "2026-2027-1")
+            try assertEqual(result.availableSemesters.count, 2)
+            try assertEqual(result.entries.count, 3)
+
+            // Row 1 without bracketed period must map to P1-2 (NOT misparse "00-09" from "08:00-09:40")
+            let introSegments = result.entries.filter { $0.courseName == "示例导论" }
+            try assertEqual(introSegments.count, 2)
+            try assertEqual(introSegments[0].startPeriod, 1)
+            try assertEqual(introSegments[0].endPeriod, 2)
+            try assertEqual(introSegments[0].startWeek, 4)
+            try assertEqual(introSegments[0].endWeek, 6)
+            try assertEqual(introSegments[0].teacher, "张老师")
+            try assertEqual(introSegments[0].location, "八教北203")
+            try assertEqual(introSegments[1].startWeek, 9)
+            try assertEqual(introSegments[1].endWeek, 12)
+
+            let mathEntry = try unwrap(result.entries.first { $0.courseName == "高等数学" })
+            try assertEqual(mathEntry.startPeriod, 3)
+            try assertEqual(mathEntry.endPeriod, 4)
+            try assertEqual(mathEntry.location, "九教北101")
         }
 
         print("Test Summary: \(counter.passed) passed, \(counter.failed) failed.")

@@ -290,6 +290,7 @@ public struct ScheduleSettings: Codable, Equatable, Sendable {
     public var periodDisplayMode: SchedulePeriodDisplayMode
     public var drawerWidth: Double
     public var drawerFrame: WindowFrameRect?
+    public var eduSync: EduSyncConfig
 
     public init(
         semesterStartDate: Date = ScheduleSettings.defaultSemesterMonday(),
@@ -301,7 +302,8 @@ public struct ScheduleSettings: Codable, Equatable, Sendable {
         periodSlots: [PeriodSlot] = PeriodSlot.hunauDefaultSlots(),
         periodDisplayMode: SchedulePeriodDisplayMode = .big,
         drawerWidth: Double = 700,
-        drawerFrame: WindowFrameRect? = nil
+        drawerFrame: WindowFrameRect? = nil,
+        eduSync: EduSyncConfig = EduSyncConfig()
     ) {
         self.semesterStartDate = semesterStartDate
         self.totalWeeks = max(1, min(30, totalWeeks))
@@ -313,6 +315,7 @@ public struct ScheduleSettings: Codable, Equatable, Sendable {
         self.periodDisplayMode = periodDisplayMode
         self.drawerWidth = max(460, min(1200, drawerWidth))
         self.drawerFrame = drawerFrame
+        self.eduSync = eduSync
     }
 
     enum CodingKeys: String, CodingKey {
@@ -326,6 +329,7 @@ public struct ScheduleSettings: Codable, Equatable, Sendable {
         case periodDisplayMode
         case drawerWidth
         case drawerFrame
+        case eduSync
     }
 
     public init(from decoder: Decoder) throws {
@@ -354,6 +358,7 @@ public struct ScheduleSettings: Codable, Equatable, Sendable {
 
         let drawerWidth = try container.decodeIfPresent(Double.self, forKey: .drawerWidth) ?? 700
         let drawerFrame = try container.decodeIfPresent(WindowFrameRect.self, forKey: .drawerFrame)
+        let eduSync = try container.decodeIfPresent(EduSyncConfig.self, forKey: .eduSync) ?? EduSyncConfig()
 
         self.init(
             semesterStartDate: semesterStartDate,
@@ -365,7 +370,8 @@ public struct ScheduleSettings: Codable, Equatable, Sendable {
             periodSlots: periodSlots,
             periodDisplayMode: decodedDisplayMode ?? .big,
             drawerWidth: drawerWidth,
-            drawerFrame: drawerFrame
+            drawerFrame: drawerFrame,
+            eduSync: eduSync
         )
     }
 
@@ -675,16 +681,30 @@ public enum ScheduleCalculator {
         settings: ScheduleSettings,
         calendar: Calendar = .current
     ) -> [AgendaCourseConflict] {
+        conflictsForScheduleEntries([entry], items: items, settings: settings, calendar: calendar)
+    }
+
+    public static func conflictsForScheduleEntries(
+        _ entries: [ScheduleEntry],
+        items: [HomeworkItem],
+        settings: ScheduleSettings,
+        calendar: Calendar = .current
+    ) -> [AgendaCourseConflict] {
+        guard !entries.isEmpty, !items.isEmpty else { return [] }
         var results: [AgendaCourseConflict] = []
         for item in items where !item.isCompleted {
             results.append(contentsOf: conflictsForHomework(
                 item,
-                scheduleEntries: [entry],
+                scheduleEntries: entries,
                 settings: settings,
                 calendar: calendar
             ))
         }
-        return results.sorted { $0.date < $1.date }
+        return results.sorted { lhs, rhs in
+            if lhs.date != rhs.date { return lhs.date < rhs.date }
+            if lhs.entry.startPeriod != rhs.entry.startPeriod { return lhs.entry.startPeriod < rhs.entry.startPeriod }
+            return lhs.homework.title < rhs.homework.title
+        }
     }
 
     private static func extractTimedDaySession(

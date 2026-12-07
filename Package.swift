@@ -24,7 +24,10 @@ let package = Package(
     targets: [
         .target(
             name: "HunauWorksCore",
-            path: "Sources/HunauWorksCore"
+            path: "Sources/HunauWorksCore",
+            linkerSettings: [
+                .linkedFramework("Security")
+            ]
         ),
         .executableTarget(
             name: "HunauWorksApp",

@@ -48,6 +48,7 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
         let showQuickCaptureOnStart = args.contains("--preview-quick-capture")
         let showScheduleOnStart = args.contains("--preview-schedule")
         let seedScheduleDemo = args.contains("--preview-schedule-demo")
+        let previewEduSync = args.contains("--preview-edu-sync")
         let previewAIBar = args.contains("--preview-ai-bar")
         let previewAIReview = args.contains("--preview-ai-review")
 
@@ -111,7 +112,11 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
 
         let rootView = MainGlassRootView(store: store, aiCoordinator: aiCoordinator, actions: actions)
         self.windowController = DesktopGlassWindowController(store: store, rootView: rootView)
-        self.scheduleDrawerController = ScheduleDrawerWindowController(store: store, aiCoordinator: aiCoordinator) { [weak self] entry in
+        self.scheduleDrawerController = ScheduleDrawerWindowController(
+            store: store,
+            aiCoordinator: aiCoordinator,
+            autoOpenEduSync: previewEduSync
+        ) { [weak self] entry in
             guard let self else { return }
             let linkedCourse = self.store.ensureCourseForScheduleEntry(entry)
             self.quickCaptureController.present(prefillCourseId: linkedCourse.id, prefillTitle: "")
@@ -224,7 +229,7 @@ final class AppCoordinator: NSObject, NSApplicationDelegate {
         }
 
         windowController.showWindow(activate: forceFloating)
-        if showScheduleOnStart {
+        if showScheduleOnStart || previewEduSync {
             scheduleDrawerController.open(fallbackMainFrame: windowController.window.frame, animated: false)
         }
         if showQuickCaptureOnStart {
